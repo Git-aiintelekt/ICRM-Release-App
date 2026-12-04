@@ -2,7 +2,8 @@
 (see models.IntegrationScope)."""
 from django.core.cache import cache
 
-from .models import BRANCH, FIX_VERSION, JIRA_PROJECT, REPOSITORY, REPOSITORY_HIDDEN, VERSION_START, IntegrationScope
+from .models import (BRANCH, FIX_VERSION, JIRA_PROJECT, REMOVED_ISSUE, REPOSITORY, REPOSITORY_HIDDEN, VERSION_START,
+                     IntegrationScope)
 
 _EXTRAS_KEY = "integrations:scope-extras"
 _EXTRA_KINDS = (JIRA_PROJECT, REPOSITORY, REPOSITORY_HIDDEN)
@@ -41,7 +42,7 @@ def current() -> dict:
     projects: list[str] = []
     version_starts: dict[str, str] = {}
     entries = []
-    for row in IntegrationScope.objects.all():
+    for row in IntegrationScope.objects.exclude(kind=REMOVED_ISSUE):  # those belong to releases, not the screens
         if row.kind == BRANCH:
             branches.setdefault(row.repository, []).append(row.value)
         elif row.kind == FIX_VERSION:

@@ -49,7 +49,7 @@ def release_json(release: ReleaseVersion, image_url=None) -> dict:
 
 
 def releases_queryset():
-    """Upcoming releases first, then newest first; items and screenshots in display order."""
+    """Upcoming releases first, then newest first; items last added first; screenshots in display order."""
     return (
         ReleaseVersion.objects.annotate(
             upcoming=Case(When(status="UPCOMING", then=Value(1)), default=Value(0), output_field=IntegerField())
@@ -57,7 +57,8 @@ def releases_queryset():
         .order_by("-upcoming", "-release_date")
         .select_related("product", "product__parent")
         .prefetch_related(
-            Prefetch("items", queryset=ReleaseItem.objects.order_by("display_order", "id")),
+            # Last added first; changes added together (one upload, draft or CSV) keep their own order.
+            Prefetch("items", queryset=ReleaseItem.objects.order_by("-created_at", "display_order", "id")),
             Prefetch("images", queryset=ReleaseImage.objects.order_by("display_order", "id")),
         )
     )

@@ -216,6 +216,9 @@ BITBUCKET_ACCESS_TOKEN = env("BITBUCKET_ACCESS_TOKEN", "")
 
 INTEGRATION_TIMEOUT_SECONDS = int(env("INTEGRATION_TIMEOUT_SECONDS", "15"))
 INTEGRATION_CACHE_SECONDS = int(env("INTEGRATION_CACHE_SECONDS", "300"))
+# Published releases add the Jira issues committed to their release branch afterwards, by themselves
+# (integrations/release_sync.py). false: a release keeps only what was published or added by hand.
+RELEASE_BRANCH_SYNC = env("RELEASE_BRANCH_SYNC", "true").lower() == "true"
 
 # In-process cache for Jira/Bitbucket responses (waitress runs one process, so every thread shares it).
 CACHES = {

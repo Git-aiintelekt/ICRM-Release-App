@@ -175,11 +175,13 @@ class SignedInReadTests(SimpleTestCase):
         from releases import api
         mock.patch("releases.api.all_releases_json", return_value=[]).start()
         mock.patch("releases.api.products.from_request", return_value=FakeProduct()).start()
+        sync = mock.patch("releases.api.release_sync.sync_in_background").start()
         self.addCleanup(mock.patch.stopall)
         self.assertEqual(api.list_releases(self.factory.get("/api/releases")).status_code, 401)
         request = self.factory.get("/api/releases")
         force_authenticate(request, user=FakeUser())
         self.assertEqual(api.list_releases(request).status_code, 200)
+        sync.assert_called_once()  # reading the releases starts the sync from their release branches
 
     def test_screenshot_needs_a_session_or_a_token(self):
         from django.contrib.auth.models import AnonymousUser
@@ -202,6 +204,7 @@ class PublicReadTests(SimpleTestCase):
     def setUp(self):
         product = FakeProduct()
         self.public_product = mock.patch("releases.api.products.from_public_request", return_value=product).start()
+        mock.patch("releases.api.release_sync.sync_in_background").start()
         mock.patch("releases.api.all_releases_json", return_value=[RELEASE]).start()
         mock.patch("releases.api.one_release_json",
                    side_effect=lambda **lookup: RELEASE if lookup == {"version": "11.1", "product": product} else None).start()

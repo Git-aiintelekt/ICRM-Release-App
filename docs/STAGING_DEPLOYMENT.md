@@ -68,6 +68,7 @@ notepad .env
 | `UPLOAD_DIR` | e.g. `D:/data/release-manager` | Screenshots and videos; keep it outside the code folder and back it up |
 | `EMAIL_MODE` | `smtp` | Plus `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURITY`, `SMTP_USER`, `SMTP_PASSWORD`, `MAIL_FROM` |
 | `PUBLIC_RELEASE_NOTES` | `true` only if customers should open public links | Off by default |
+| `RELEASE_BRANCH_SYNC` | Leave out (on), or `false` | On: published releases add the Jira issues committed to their release branch later, by themselves, and they show publicly too |
 | `SECURE_SSL_REDIRECT`, `SECURE_HSTS_SECONDS` | `true`, `31536000` | Only once the site works over https |
 | `JIRA_*`, `BITBUCKET_*` | leave empty, or fill in | Can be entered in the app instead (step 9) |
 
@@ -178,7 +179,7 @@ There is no SQL file to import: `setup` builds everything (`accounts/management/
 | Django's own | `django_migrations`, `django_session`, `django_content_type`, `auth_*`, `django_admin_log` |
 | `accounts`, `audit`, `jira`, `releases` 0001 | The original tables (`app_user`, `app_user_security_group`, `audit_log`, `release_version`, `release_item`, `release_image`, `release_upload`, `jira_*`) with `CREATE TABLE IF NOT EXISTS`, so existing tables and data are kept |
 | `accounts` later migrations | `revoked_token`, `user_token_cutoff` (signed-out tokens) |
-| `integrations` | `integration_scope`, `integration_credential` |
+| `integrations` | `integration_scope`, `integration_credential` (0006 only adds a choice: no SQL runs) |
 | `releases` 0002 | `release_product`, `release_product_repository`; iCRM, IUC, Sales Audit; `release_version.product_id`; the `.env` repositories linked to iCRM |
 | `releases` 0003, 0004 | `release_product.parent_id` (clients) and `release_product.public_key` (one random key per product) |
 

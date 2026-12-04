@@ -16,14 +16,19 @@ REPOSITORY = "REPOSITORY"
 REPOSITORY_HIDDEN = "REPOSITORY_HIDDEN"
 # When work on a release version started (repository = the version, value = YYYY-MM-DD), for the Jira ticket period.
 VERSION_START = "VERSION_START"
+# A Jira issue an admin took out of a published release (repository = "<product id>:<version>", value = the key), so
+# the automatic sync from its release branch doesn't add it back (integrations/release_sync.py).
+REMOVED_ISSUE = "REMOVED_ISSUE"
 
 
 class IntegrationScope(models.Model):
     kind = models.CharField(max_length=20, choices=[(BRANCH, "Bitbucket branch"), (FIX_VERSION, "Jira fix version"),
                                                     (JIRA_PROJECT, "Jira project"), (REPOSITORY, "Bitbucket repository"),
                                                     (REPOSITORY_HIDDEN, "Removed .env repository"),
-                                                    (VERSION_START, "Version start date")])
-    # Repository slug for a branch, the release version for a start date; empty otherwise.
+                                                    (VERSION_START, "Version start date"),
+                                                    (REMOVED_ISSUE, "Issue removed from a release")])
+    # Repository slug for a branch, the release version for a start date, "<product id>:<version>" for a removed
+    # issue; empty otherwise.
     repository = models.CharField(max_length=100, blank=True, default="")
     value = models.CharField(max_length=200)
     # No database constraint: app_user is an existing table Django doesn't manage.

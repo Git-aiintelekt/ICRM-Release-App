@@ -7,6 +7,7 @@ without touching anything else in the cache. Nothing is written to the database.
 import hashlib
 import json
 import threading
+import time
 from datetime import datetime
 
 from django.conf import settings
@@ -54,6 +55,52 @@ def cached(service: str, name: str, args, fetch):
     cache.set(key, value, timeout=settings.INTEGRATION_CACHE_SECONDS)
     mark_ok(service)
     return value
+
+
+STALE_KEEP_SECONDS = 7 * 24 * 3600
+_refreshing: set[str] = set()
+
+
+def _refresh(key: str, service: str, fetch) -> None:
+    from django.db import connections
+    try:
+        cache.set(key, (_fetch_marked(service, fetch), time.time()), timeout=STALE_KEEP_SECONDS)
+    except Exception:  # noqa: BLE001 - logged by the HTTP layer; the stale value stays and the next visit tries again
+        pass
+    finally:
+        with _lock:
+            _refreshing.discard(key)
+        connections.close_all()  # this thread's own database connection
+
+
+def _fetch_marked(service: str, fetch):
+    try:
+        value = fetch()
+    except IntegrationError as exc:
+        mark_error(service, exc)
+        raise
+    mark_ok(service)
+    return value
+
+
+def cached_or_stale(service: str, name: str, args, fetch, *, fresh=False):
+    """Like cached(), for slow answers: once older than INTEGRATION_CACHE_SECONDS the last value is still returned
+    at once, and a background thread fetches a new one for the next request (kept up to STALE_KEEP_SECONDS).
+    Returns (value, time it was fetched as a Unix timestamp). fresh=True waits for a new value."""
+    key = _key(service, name, args)
+    hit = None if fresh else cache.get(key)
+    if hit is not None:
+        value, fetched_at = hit
+        if time.time() - fetched_at > settings.INTEGRATION_CACHE_SECONDS:
+            with _lock:
+                start = key not in _refreshing
+                _refreshing.add(key)
+            if start:
+                threading.Thread(target=_refresh, args=(key, service, fetch), daemon=True).start()
+        return value, fetched_at
+    value, fetched_at = _fetch_marked(service, fetch), time.time()
+    cache.set(key, (value, fetched_at), timeout=STALE_KEEP_SECONDS)
+    return value, fetched_at
 
 
 def health(service: str) -> dict:

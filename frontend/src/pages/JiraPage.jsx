@@ -3,6 +3,7 @@ import { useAuth } from '../context/AuthContext';
 import { formatDateTime, formatNumber, useApi } from '../lib/integrationData';
 import { HeroStats, serviceHealth } from '../components/IntegrationUI';
 import JiraIssueDetails from '../components/JiraIssueDetails';
+import { Spinner } from '../components/Spinner';
 import JiraIssueList from '../components/JiraIssueList';
 import LiveJiraTickets from '../components/LiveJiraTickets';
 import { getJiraIssueDetail, getJiraIssues } from '../services/jiraService';
@@ -45,7 +46,7 @@ function ImportedJiraIssues() {
 
   return (
     <>
-      {listLoading && <p className="status-text">Loading Jira issues…</p>}
+      {listLoading && <Spinner label="Loading Jira issues" />}
       {listError && <p className="status-text status-error">{listError}</p>}
       {!listLoading && !listError && issues.length === 0 && <p className="status-text">No Jira issues imported yet.</p>}
 
@@ -131,7 +132,7 @@ function JiraPage({ search = '' }) {
         </div>
       )}
 
-      {tab === null && <p className="status-text">Loading…</p>}
+      {tab === null && <Spinner />}
       {tab && (
         <div role="tabpanel" id={`panel-${tab}`} aria-labelledby={`tab-${tab}`} className="tab-panel">
           {tab === 'live' ? <LiveJiraTickets search={search} /> : <ImportedJiraIssues />}

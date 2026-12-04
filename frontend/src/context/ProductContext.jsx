@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import { PageLoader } from '../components/Spinner';
 import { useAuth } from './AuthContext';
 import { setProductHeader } from '../services/apiClient';
 import { getProducts } from '../services/productService';
@@ -41,7 +42,7 @@ export function ProductProvider({ disabled = false, children }) {
     return <ProductContext.Provider value={NONE}>{children}</ProductContext.Provider>;
   }
   if (checking) {
-    return <p className="status-text page">Loading…</p>;
+    return <PageLoader />;
   }
   // A new sign-in (another user) loads the list again.
   return <SignedInProducts key={user.id}>{children}</SignedInProducts>;
@@ -98,7 +99,7 @@ function SignedInProducts({ children }) {
   setProductHeader(value.product?.id ?? null);
 
   if (products === null) {
-    return <p className="status-text page">Loading…</p>;
+    return <PageLoader />;
   }
   return <ProductContext.Provider value={value}>{children}</ProductContext.Provider>;
 }

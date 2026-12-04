@@ -24,7 +24,8 @@ export const refreshIntegrations = () => apiFetch(`${BASE}/refresh`, { method: '
 export const addScope = ({ kind, repository, value }) =>
   apiFetch(`${BASE}/scope`, { method: 'POST', json: { kind, repository, value } });
 export const removeScope = (id) => apiFetch(`${BASE}/scope/${id}`, { method: 'DELETE' });
-export const getDashboard = () => apiFetch(`${BASE}/dashboard`);
+// fresh: wait for newly read counts (Reload) instead of the last ones, which come back at once.
+export const getDashboard = ({ fresh = false } = {}) => apiFetch(`${BASE}/dashboard${fresh ? '?fresh=1' : ''}`);
 
 export const getJiraFilters = () => apiFetch(`${BASE}/jira/filters`);
 // release: only the Jira issues of that published release (found in its release branch's commits).

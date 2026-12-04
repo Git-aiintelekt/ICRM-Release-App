@@ -24,6 +24,8 @@ ISSUE_FIELDS = ["summary", "issuetype", "status", "assignee", "priority", "updat
 # Release summaries page through at most this many issues per call (100 per page).
 MAX_SUMMARY_ISSUES = 5000
 MAX_PAGE_SIZE = 100
+# Keys the bulk fetch doesn't return (moved to another project, or unknown) are looked up one by one, at most this many.
+MAX_MOVED_LOOKUPS = 100
 
 
 def base_project_keys() -> list[str]:
@@ -309,20 +311,36 @@ class JiraClient:
     # ---- live status of issue keys (used for Bitbucket commits) ----
 
     def issue_statuses(self, keys) -> dict[str, dict]:
-        """{key: issue} for the keys Jira knows and this account can see; unknown keys are simply absent."""
+        """{key: issue} for the keys Jira knows and this account can see; unknown keys are simply absent.
+
+        An issue moved to another project keeps answering to its old key, but the bulk fetch returns it under its new
+        one. Keys the bulk fetch didn't return are therefore looked up one by one, which follows the move: the issue is
+        then filed under the key asked for, with its current key in issue["key"]."""
         keys = sorted({k.upper() for k in keys if ISSUE_KEY_RE.match(k.upper())})
         if not keys:
             return {}
+        fields = ["summary", "status", "issuetype", "resolution"]
+
+        def one(key):
+            try:
+                return key, self._call("GET", f"/rest/api/3/issue/{key}", params={"fields": ",".join(fields)})
+            except NotFoundUpstream:
+                return key, None  # no such issue, or not visible to this account
+
+        def bulk(chunk):
+            return self._call("POST", "/rest/api/3/issue/bulkfetch", body={"issueIdsOrKeys": chunk, "fields": fields}) or {}
 
         def fetch():
             found = {}
-            for start in range(0, len(keys), 100):
-                data = self._call("POST", "/rest/api/3/issue/bulkfetch", body={
-                    "issueIdsOrKeys": keys[start:start + 100], "fields": ["summary", "status", "issuetype", "resolution"],
-                }) or {}
-                for raw in data.get("issues") or []:
-                    issue = issue_json(raw)
-                    found[issue["key"]] = issue
+            with ThreadPoolExecutor(max_workers=8) as pool:  # 100 keys per call, the calls at the same time
+                for data in pool.map(bulk, [keys[start:start + 100] for start in range(0, len(keys), 100)]):
+                    for raw in data.get("issues") or []:
+                        issue = issue_json(raw)
+                        found[issue["key"]] = issue
+                unmatched = [k for k in keys if k not in found][:MAX_MOVED_LOOKUPS]
+                for key, raw in pool.map(one, unmatched):
+                    if raw:
+                        found[key] = issue_json(raw)
             return found
 
         return cache.cached(SERVICE, "statuses", keys, fetch)

@@ -341,6 +341,17 @@ class JiraGatewayTests(IntegrationTestCase):
                             for c in self.http.calls))
         self.assertEqual(issue["url"], "https://jira.test/browse/CT-367")
 
+    def test_moved_issue_is_found_under_the_key_asked_for(self):
+        # The bulk fetch returns IBP-7 under its new key CT-92; the single lookup follows the move. CS-404 is unknown.
+        self.serve(jira_server(bulk=lambda call: {"issues": [jira_issue("CT-92", status="Done", category="done")]},
+                               moved={"IBP-7": jira_issue("CT-92", status="Done", category="done")}))
+        found = JiraClient().issue_statuses(["IBP-7", "CS-404"])
+        self.assertEqual(found["IBP-7"]["key"], "CT-92")
+        self.assertEqual(found["IBP-7"]["statusCategory"], "done")
+        self.assertNotIn("CS-404", found)
+        singles = sorted(c["path"].rsplit("/", 1)[-1] for c in self.http.calls if c["method"] == "GET")
+        self.assertEqual(singles, ["CS-404", "IBP-7"])  # only the keys the bulk fetch didn't return
+
     def test_without_cloud_id_calls_go_to_the_site(self):
         self.serve(jira_server())
         JiraClient().check()

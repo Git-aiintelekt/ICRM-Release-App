@@ -130,25 +130,47 @@ class PublishedBranchTests(IntegrationTestCase):
         self.assertEqual(added, ["icrm-b2b-master:release/icrm_release_10_9_0_18122025"])
         objects.get_or_create.assert_called_once()
 
-    def test_dashboard_counts_the_published_releases_jira_issues(self):
-        from integrations import api
+    def _published_10_9_0(self):
         self.scope["branches"] = {"icrm-b2b-master": ["release/icrm_release_10_9_0_18122025", "feature/x"]}
         mock.patch("integrations.release_generator.ReleaseVersion.objects.filter").start() \
             .return_value.values_list.return_value = ["10.9.0"]
         items = mock.patch("integrations.api.ReleaseItem.objects.filter").start()
-        items.return_value.exclude.return_value.exclude.return_value.values_list.return_value = ["CS-1", "CS-2", "cs-3"]
+        items.return_value.exclude.return_value.exclude.return_value.values_list.return_value = ["CS-1"]
         client = mock.Mock()
-        client.issue_statuses.return_value = {
-            "CS-1": {"statusCategory": "done", "status": "Resolved", "issueType": "Bug"},
-            "CS-2": {"statusCategory": "indeterminate", "status": "Open", "issueType": "Bug"},
-        }
+        client.issue_statuses.side_effect = lambda keys: {k: v for k, v in {
+            "CS-1": {"key": "CS-1", "statusCategory": "done", "status": "Resolved", "issueType": "Bug"},
+            "CS-2": {"key": "CS-2", "statusCategory": "indeterminate", "status": "Open", "issueType": "Bug"},
+            "IBP-7": {"key": "CT-92", "statusCategory": "done", "status": "Done", "issueType": "Task"},  # moved
+            "CT-92": {"key": "CT-92", "statusCategory": "done", "status": "Done", "issueType": "Task"},
+        }.items() if k in keys}
+        return client
+
+    def test_dashboard_counts_the_jira_issues_on_the_release_branch_now(self):
+        from integrations import api
+        client = self._published_10_9_0()
+        commits = mock.patch("integrations.release_generator._commits", return_value=(
+            ["CS-1 fix", "CS-2 committed after publishing", "IBP-7 moved since", "CT-92 same issue, new key", "CS-3 x"],
+            False)).start()
         rows = api._release_branch_counts(client, self.product, self.scope)
+        commits.assert_called_once_with(mock.ANY, "icrm-b2b-master", "release/icrm_release_10_9_0_18122025",
+                                        "icrm_release_10_8_5_08102025")
         self.assertEqual(rows, [{"version": "10.9.0",
                                  "branches": [{"repository": "icrm-b2b-master",
                                                "branch": "release/icrm_release_10_9_0_18122025"}],
-                                 "issues": {"total": 3, "open": 1, "done": 1, "resolved": 1, "closed": 0, "doneOther": 0},
+                                 "source": "branch", "commitsCut": False, "bitbucketError": None,
+                                 # CS-1, CS-2, CT-92 (also mentioned as IBP-7: counted once); CS-3 isn't in Jira: notFound
+                                 "issues": {"total": 3, "open": 1, "done": 2, "resolved": 1, "closed": 1, "doneOther": 0},
                                  "bugs": {"total": 2, "open": 1, "done": 1, "resolved": 1, "closed": 0, "doneOther": 0},
-                                 "notFound": 1}])
+                                 "notFound": 1, "notFoundKeys": ["CS-3"]}])
+
+    def test_dashboard_falls_back_to_the_published_jira_ids_when_bitbucket_fails(self):
+        from integrations import api
+        from integrations.http import IntegrationError
+        client = self._published_10_9_0()
+        mock.patch("integrations.release_generator._commits", side_effect=IntegrationError("Bitbucket is down")).start()
+        row = api._release_branch_counts(client, self.product, self.scope)[0]
+        self.assertEqual((row["source"], row["bitbucketError"]), ("published", "Bitbucket is down"))
+        self.assertEqual(row["issues"]["total"], 1)  # the saved CS-1
 
 
 class ProductRepositoryTests(IntegrationTestCase):

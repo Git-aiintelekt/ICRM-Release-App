@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import ReleaseEntry from '../components/ReleaseEntry';
+import { Spinner } from '../components/Spinner';
 import { useAuth } from '../context/AuthContext';
 import { useProduct } from '../context/ProductContext';
 import { publicKeyOf, publicLink } from '../lib/navigation';
@@ -238,7 +239,7 @@ function ReleasesPage({ publicView = false }) {
         {releases.length > 0 && <HeroStats releases={releases} />}
       </section>
 
-      {loading && <p className="status-text">Loading release history…</p>}
+      {loading && <Spinner label="Loading release history" />}
       {error && <p className="status-text status-error">{error}</p>}
       {!loading && !error && releases.length === 0 && <p className="status-text">No {productName} release notes are published yet.</p>}
 

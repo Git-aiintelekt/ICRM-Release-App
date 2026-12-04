@@ -3304,3 +3304,265 @@ a.stat-card:hover {
   display: flex;
   gap: 8px;
 }
+
+/* ---------- Loading: a spinner and shining placeholders instead of "Loading…" text ---------- */
+
+.loader {
+  display: flex;
+  justify-content: center;
+  padding: 40px 0;
+}
+
+.loader-ring {
+  display: block;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  /* A two-colour arc that turns: the theme's own colours, so it follows light, dark and custom. */
+  background: conic-gradient(from 0deg, transparent 0 15%, var(--accent-2) 55%, var(--accent));
+  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 4px), #000 calc(100% - 3px));
+  mask: radial-gradient(farthest-side, transparent calc(100% - 4px), #000 calc(100% - 3px));
+  animation: loader-spin 0.8s linear infinite;
+}
+
+.loader-sm {
+  padding: 8px 0;
+}
+
+.loader-sm .loader-ring {
+  width: 20px;
+  height: 20px;
+}
+
+.loader-lg .loader-ring {
+  width: 52px;
+  height: 52px;
+}
+
+.page-loader {
+  display: grid;
+  place-items: center;
+  min-height: 70vh;
+}
+
+@keyframes loader-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.skeleton {
+  display: block;
+  border-radius: 6px;
+  background: linear-gradient(90deg, var(--bg-subtle) 0%, color-mix(in srgb, var(--accent) 10%, var(--bg-subtle)) 50%,
+      var(--bg-subtle) 100%);
+  background-size: 200% 100%;
+  animation: skeleton-shine 1.4s ease-in-out infinite;
+}
+
+.skeleton-line {
+  height: 12px;
+}
+
+.skeleton-line.short {
+  width: 45%;
+}
+
+.skeleton-line.big {
+  width: 60%;
+  height: 30px;
+  margin-top: 10px;
+}
+
+.skeleton-line.title {
+  width: 180px;
+  height: 20px;
+  margin-bottom: 14px;
+}
+
+.skeleton-card {
+  min-height: 96px;
+}
+
+@keyframes skeleton-shine {
+  from {
+    background-position: 200% 0;
+  }
+  to {
+    background-position: -200% 0;
+  }
+}
+
+.section-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.button-reload {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.reload-icon {
+  display: inline-block;
+  font-size: 16px;
+  line-height: 1;
+}
+
+.reload-icon.spinning {
+  animation: loader-spin 0.8s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .loader-ring,
+  .reload-icon.spinning {
+    animation-duration: 2.4s;
+  }
+
+  .skeleton {
+    animation: none;
+  }
+}
+
+/* ---------- Dashboard colours: each card carries its meaning ---------- */
+
+.stat-card {
+  position: relative;
+  overflow: hidden;
+  padding: 18px 18px 16px;
+  border-radius: 14px;
+  box-shadow: var(--shadow);
+  --tone: var(--border-strong);
+}
+
+/* A coloured bar on the left and a faint wash of the same colour. */
+.stat-card::before {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 4px;
+  background: var(--tone);
+}
+
+.stat-card::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: linear-gradient(135deg, color-mix(in srgb, var(--tone) 10%, transparent), transparent 60%);
+}
+
+.stat-card:hover {
+  border-color: color-mix(in srgb, var(--tone) 45%, var(--border));
+}
+
+.stat-total,
+.stat-bugs {
+  --tone: var(--accent);
+}
+
+.stat-bugs {
+  --tone: var(--accent-2);
+}
+
+.stat-open {
+  --tone: var(--fixed-fg);
+}
+
+.stat-done {
+  --tone: var(--success-fg);
+}
+
+.skeleton-card {
+  --tone: var(--border);
+}
+
+.stat-label {
+  letter-spacing: 0.02em;
+}
+
+.stat-value {
+  font-size: 32px;
+  line-height: 1.15;
+  margin-top: 4px;
+}
+
+.stat-total .stat-value {
+  color: var(--accent);
+}
+
+.stat-bugs .stat-value {
+  color: var(--accent-2);
+}
+
+.health-card {
+  position: relative;
+  overflow: hidden;
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--surface) 82%, transparent);
+  backdrop-filter: blur(8px);
+  box-shadow: var(--shadow);
+  border-left: 4px solid var(--border-strong);
+}
+
+.health-done {
+  border-left-color: var(--success-fg);
+}
+
+.health-error {
+  border-left-color: var(--danger-fg);
+}
+
+.health-new,
+.health-unknown {
+  border-left-color: var(--warning-fg);
+}
+
+.data-table th {
+  background: color-mix(in srgb, var(--accent) 6%, var(--bg-subtle));
+}
+
+.dashboard-release-picker .input {
+  border-radius: 10px;
+}
+
+/* ---------- Release note rows: the title wraps in its own column; the Jira number and Edit / Delete stay together,
+   top-aligned at the right of every row, whatever the title's length ---------- */
+
+.note-title-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
+}
+
+.note-title-row .note-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  line-height: 1.5;
+}
+
+.note-meta {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px; /* level with the first line of the title */
+  white-space: nowrap;
+}
+
+.note-meta .jira-chip,
+.note-meta .edit-chip {
+  margin-left: 0;
+  vertical-align: baseline;
+  line-height: 20px;
+}
+
+/* Narrow screens: the Jira number and buttons go under the title, lined up with it. */
+@media (max-width: 640px) {
+  .note-title-row {
+    flex-direction: column;
+    gap: 4px;
+  }
+}

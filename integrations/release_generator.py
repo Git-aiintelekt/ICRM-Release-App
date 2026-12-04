@@ -187,6 +187,33 @@ def _commits(client: BitbucketClient, slug: str, branch: str, previous: str | No
     return result["messages"], result["cut"]
 
 
+def commit_keys(client: BitbucketClient, repositories: list[dict]) -> tuple[list[str], int, list[str]]:
+    """The Jira keys mentioned in each repository's version commits ({repository, branch, previousBranch}), in the
+    order first seen: (keys, number of commits read, repositories whose commit list was cut short)."""
+    keys, seen, count, cut_repos = [], set(), 0, []
+    with ThreadPoolExecutor(max_workers=4) as pool:  # the repositories are read at the same time
+        read = list(pool.map(lambda r: _commits(client, r["repository"], r["branch"], r["previousBranch"]), repositories))
+    for repo, (messages, cut) in zip(repositories, read):
+        count += len(messages)
+        if cut:
+            cut_repos.append(repo["repository"])
+        for message in messages:
+            for key in extract_jira_keys(message):
+                if ISSUE_KEY_RE.match(key) and key not in seen:
+                    seen.add(key)
+                    keys.append(key)
+    return keys, count, cut_repos
+
+
+def branch_repositories(client: BitbucketClient, branches: list[dict]) -> list[dict]:
+    """[{repository, branch}] of release branches -> the same with previousBranch, the previous version's branch in
+    that repository (as versions() pairs them), so commit_keys reads only this version's commits."""
+    def pair(b):
+        return {**b, "previousBranch": next(iter(previous_branches(client, b["repository"], [b["branch"]])), None)}
+    with ThreadPoolExecutor(max_workers=4) as pool:  # each repository's branch list is one Bitbucket read
+        return list(pool.map(pair, branches))
+
+
 def adf_text(node) -> str:
     """Plain text of a Jira (Atlassian Document Format) description: paragraphs and line breaks kept."""
     if not isinstance(node, dict):
@@ -252,19 +279,12 @@ def generate(product, version: str) -> dict:
     entry = next((v for v in versions(product) if v["version"] == version), None)
     if entry is None:
         raise BadQuery(f"No release/ branch for version {version} was found in the repositories of {product.label}.")
-    client = BitbucketClient()
-    keys, warnings, commit_count = [], [], 0
+    keys, commit_count, cut_repos = commit_keys(BitbucketClient(), entry["repositories"])
+    warnings = [f"{slug}: only the newest {MAX_COMMIT_PAGES * 100} commits were read." for slug in cut_repos]
     for repo in entry["repositories"]:
-        messages, cut = _commits(client, repo["repository"], repo["branch"], repo["previousBranch"])
-        commit_count += len(messages)
-        if cut:
-            warnings.append(f"{repo['repository']}: only the newest {len(messages)} commits were read.")
         if not repo["previousBranch"]:
             warnings.append(f"{repo['repository']}: no earlier version branch to compare with, so every commit on "
                             f"{repo['branch']} was read.")
-        for message in messages:
-            keys += [k for k in extract_jira_keys(message) if k not in keys]
-    keys = [k for k in keys if ISSUE_KEY_RE.match(k)]
 
     issues = _jira_issues(sorted(keys)) if keys else {}
     missing = [k for k in keys if k not in issues]

@@ -109,13 +109,30 @@ class DashboardTests(IntegrationTestCase):
         http = self.serve(bitbucket_and_jira())
         body = self.call(api.dashboard, VIEWER).data
         self.assertEqual(body["releaseBranches"]["data"], [])  # nothing published from a release branch
-        self.assertEqual(set(body), {"releaseBranches", "status"})
+        self.assertEqual(set(body), {"releaseBranches", "status", "updatedAt"})
         # No project-wide Jira counts and no Bitbucket activity: one repository read, for its health.
         self.assertEqual([c["path"] for c in http.calls], ["/2.0/repositories/acme/icrm-base-framework-master"])
         self.assertIsNotNone(body["status"]["bitbucket"]["lastSuccessAt"])
         calls = len(http.calls)
         self.call(api.dashboard, VIEWER)
         self.assertEqual(len(http.calls), calls)  # cached
+
+    def test_old_counts_come_back_at_once_and_are_refreshed_in_the_background(self):
+        from integrations import cache
+        fetch = mock.Mock(side_effect=[["first"], ["second"], ["third"]])
+        threads = mock.patch("integrations.cache.threading.Thread").start()
+        clock = mock.patch("integrations.cache.time.time", return_value=1000.0).start()
+        self.assertEqual(cache.cached_or_stale("Jira", "x", [1], fetch), (["first"], 1000.0))
+        clock.return_value = 1000.0 + 60  # still fresh: no new read
+        self.assertEqual(cache.cached_or_stale("Jira", "x", [1], fetch)[0], ["first"])
+        threads.assert_not_called()
+        clock.return_value = 1000.0 + 301  # older than INTEGRATION_CACHE_SECONDS: old value now, one refresh started
+        self.assertEqual(cache.cached_or_stale("Jira", "x", [1], fetch)[0], ["first"])
+        self.assertEqual(cache.cached_or_stale("Jira", "x", [1], fetch)[0], ["first"])
+        threads.assert_called_once()
+        cache._refresh(*threads.call_args.kwargs["args"])  # run the background refresh here
+        self.assertEqual(cache.cached_or_stale("Jira", "x", [1], fetch)[0], ["second"])
+        self.assertEqual(cache.cached_or_stale("Jira", "x", [1], fetch, fresh=True)[0], ["third"])  # Reload waits
 
     @override_settings(JIRA_RESOLVED_STATUSES=["Resolved"], JIRA_CLOSED_STATUSES=["Closed", "Done"])
     def test_counts_split_done_into_resolved_and_closed(self):
@@ -124,7 +141,7 @@ class DashboardTests(IntegrationTestCase):
                   "CS-3": {"statusCategory": "done", "status": "Won't do"},
                   "CS-4": {"statusCategory": "indeterminate", "status": "In Progress"}}
         self.assertEqual(api._status_counts(["CS-1", "CS-2", "CS-3", "CS-4", "CS-5"], issues),
-                         {"total": 5, "open": 1, "done": 3, "resolved": 1, "closed": 1, "doneOther": 1})
+                         {"total": 4, "open": 1, "done": 3, "resolved": 1, "closed": 1, "doneOther": 1})  # CS-5: not in Jira
         with override_settings(JIRA_RESOLVED_STATUSES=[]):
             self.assertIsNone(api._status_counts(["CS-1"], issues)["resolved"])
         self.assertEqual(api._status_counts([], issues)["total"], 0)

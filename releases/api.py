@@ -33,7 +33,7 @@ from audit.service import record
 from accounts.authentication import BearerTokenAuthentication
 from config.api import CamelCaseJSONParser, IsAdmin, IsSignedIn, NotFound, PublicReadThrottle, bad_request, not_found
 from config.mail import delivery_mode
-from integrations import release_generator
+from integrations import release_generator, release_sync
 
 from . import products
 from .models import CATEGORY_ORDER, Category, Product, ReleaseImage, ReleaseItem, ReleaseUpload, ReleaseVersion, Status
@@ -58,7 +58,9 @@ EXISTING_VERSION = ("{product} version {version} already exists. An upload can o
 @api_view(["GET"])
 @permission_classes([IsSignedIn])
 def list_releases(request):
-    return Response(all_releases_json(products.from_request(request)))
+    product = products.from_request(request)
+    release_sync.sync_in_background(product)  # new Jira issues on the release branches show on the next view
+    return Response(all_releases_json(product))
 
 
 def _release_or_404(**lookup) -> dict:
@@ -158,6 +160,7 @@ def _public_or_404() -> None:
 def public_releases(request):
     _public_or_404()
     product = products.from_public_request(request)
+    release_sync.sync_in_background(product)
     return Response(public_release_json(all_releases_json(product), request.query_params.get("key")))
 
 
@@ -350,11 +353,12 @@ def publish(request):
             release.upgrade_notes = _lines(body["upgrade_notes"])
 
             next_order = {c: _next_order(release, c) for c in CATEGORY_ORDER}
+            added_at = timezone.now()  # one time for the whole upload: it stays together, in its own order
             for parsed in body["items"]:
                 item = ReleaseItem.objects.create(
                     release_version=release, category=parsed["category"], title=parsed["title"].strip(),
                     description=_text(parsed.get("description")), jira_id=_text(parsed.get("jira_id")),
-                    display_order=next_order[parsed["category"]],
+                    display_order=next_order[parsed["category"]], created_at=added_at,
                 )
                 next_order[parsed["category"]] += 1
                 _store_images(release, parsed.get("images", []), item, saved_files)
@@ -446,6 +450,7 @@ def _delete_release(request, release):
     with transaction.atomic():
         count = release.images.count()
         record(request, audit.RELEASE_DELETE, request.user, target=str(release), details=f"deleted with {count} screenshots")
+        release_sync.forget_removed(release)
         unlinked = release_generator.unlink_version(release.product, release.version)
         if unlinked:
             record(request, audit.INTEGRATION_SCOPE, request.user, target=str(release),
@@ -490,11 +495,12 @@ def import_items(request, release_id):
         raise bad_request("No changes were found in the CSV file: it needs a Title column with at least one row.")
     with transaction.atomic():
         next_order = {c: _next_order(release, c) for c in CATEGORY_ORDER}
+        added_at = timezone.now()  # one time for the whole file: it stays together, in its own order
         for parsed_item in parsed.items:
             ReleaseItem.objects.create(
                 release_version=release, category=parsed_item["category"], title=parsed_item["title"],
                 description=parsed_item["description"], jira_id=parsed_item["jira_id"],
-                display_order=next_order[parsed_item["category"]], edited_at=timezone.now(),
+                display_order=next_order[parsed_item["category"]], edited_at=added_at, created_at=added_at,
             )
             next_order[parsed_item["category"]] += 1
         ReleaseUpload.objects.create(release_version=release, file_name=upload.name[:255],
@@ -512,6 +518,7 @@ def item_detail(request, item_id):
     with transaction.atomic():
         if request.method == "DELETE":
             label = item.label
+            release_sync.remember_removed(release, item.jira_id)  # the sync from Bitbucket mustn't add it back
             item.delete()  # its screenshots (and their files) go with it
             _edited(request, release, f"removed change {label}")
         else:
@@ -521,7 +528,10 @@ def item_detail(request, item_id):
             item.category = body["category"]
             item.title = body["title"].strip()
             item.description = _text(body.get("description"))
-            item.jira_id = _text(body.get("jira_id"))
+            new_jira_id = _text(body.get("jira_id"))
+            if (item.jira_id or "").upper() != (new_jira_id or "").upper():
+                release_sync.remember_removed(release, item.jira_id)  # its old Jira issue is out of the release
+            item.jira_id = new_jira_id
             item.edited_at = timezone.now()
             item.save()
             _edited(request, release, f"edited change {item.label}")

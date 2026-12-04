@@ -1,3 +1,5 @@
+import { Spinner } from './Spinner';
+
 function EntryContent({ content }) {
   if (!content) {
     return null;
@@ -7,7 +9,7 @@ function EntryContent({ content }) {
 
 function JiraIssueDetails({ issue, loading, error }) {
   if (loading) {
-    return <p>Loading issue details...</p>;
+    return <Spinner label="Loading issue details" />;
   }
 
   if (error) {

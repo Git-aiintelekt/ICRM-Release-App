@@ -3,6 +3,7 @@ import { useAuth } from '../context/AuthContext';
 import { downloadAuditLogCsv, getAuditLog, getUsers, updateUserAccess } from '../services/adminSettingsService';
 import IntegrationsTab from '../components/IntegrationsTab';
 import ProductsTab from '../components/ProductsTab';
+import { Spinner } from '../components/Spinner';
 import { useLocation } from '../lib/router';
 
 const ACTION_LABELS = {
@@ -119,7 +120,7 @@ function UsersTab() {
   );
 
   if (loading) {
-    return <p className="status-text">Loading users…</p>;
+    return <Spinner label="Loading users" />;
   }
 
   return (
@@ -346,7 +347,7 @@ export function AuditTab() {
         </table>
       </div>
 
-      {loading && <p className="status-text">Loading activity…</p>}
+      {loading && <Spinner label="Loading activity" />}
       {!loading && entries.length < total && (
         <div className="load-more">
           <button type="button" className="button button-secondary" onClick={() => load(entries.length)}>

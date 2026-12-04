@@ -45,8 +45,10 @@ function ReleaseItemRow({ item, canEdit, onEdit, onDelete, busy }) {
         {CATEGORIES[item.category]?.label ?? item.category}
       </span>
       <div className="note-body">
-        <p className="note-title">
-          {item.title}
+        <div className="note-title-row">
+        <p className="note-title">{item.title}</p>
+        {(item.jiraId || canEdit) && (
+        <span className="note-meta">
           {/* The Jira number links to Jira for the release manager (admin) only; others see it as plain text. */}
           {item.jiraId &&
             (canEdit ? (
@@ -78,7 +80,9 @@ function ReleaseItemRow({ item, canEdit, onEdit, onDelete, busy }) {
               </button>
             </>
           )}
-        </p>
+        </span>
+        )}
+        </div>
         {item.description && <p className="note-description">{item.description}</p>}
         <Screenshots images={item.images} className="screenshot-row" />
       </div>

@@ -15,7 +15,8 @@ separately, so one service being down doesn't hide the other.
 """
 import functools
 import re
-from datetime import date
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date, datetime
 
 from django.conf import settings
 from rest_framework import serializers
@@ -317,43 +318,94 @@ def _section(fn):
 
 def _status_counts(keys, issues) -> dict:
     """Open / done for these issue keys, done split into resolved, closed and other by status name (a split is None
-    when no such status is configured). Keys Jira doesn't show count in the total only."""
+    when no such status is configured). Keys Jira doesn't show (a typo in a commit message, or no permission) aren't
+    counted at all, so total = open + done; the caller reports them as notFound."""
     resolved_names, closed_names = set(settings.JIRA_RESOLVED_STATUSES), set(settings.JIRA_CLOSED_STATUSES)
     done = [k for k in keys if issues.get(k, {}).get("statusCategory") == "done"]
     statuses = [issues[k].get("status") for k in done]
     resolved = sum(1 for s in statuses if s in resolved_names)
     closed = sum(1 for s in statuses if s in closed_names and s not in resolved_names)
-    return {"total": len(keys), "open": sum(1 for k in keys if k in issues and k not in done), "done": len(done),
+    return {"total": sum(1 for k in keys if k in issues), "open": sum(1 for k in keys if k in issues and k not in done),
+            "done": len(done),
             "resolved": resolved if resolved_names else None, "closed": closed if closed_names else None,
             "doneOther": len(done) - resolved - closed}
 
 
+def _saved_keys(product, version) -> list[str]:
+    return sorted({k.upper() for k in ReleaseItem.objects.filter(release_version__product_id=product.id,
+                                                                 release_version__version=version)
+                   .exclude(jira_id__isnull=True).exclude(jira_id="").values_list("jira_id", flat=True)})
+
+
+def _branch_keys(entry) -> dict:
+    """The Jira keys in the release branches' commits now (those not on the previous version's branch, as a draft from
+    Bitbucket reads them), so issues committed after publishing count too. If Bitbucket can't be read, the Jira IDs
+    saved when the release was published, with source "published"."""
+    try:
+        bb = BitbucketClient()
+        keys, _, cut = release_generator.commit_keys(bb, release_generator.branch_repositories(bb, entry["branches"]))
+        return {"keys": keys, "source": "branch", "commitsCut": bool(cut), "bitbucketError": None}
+    except IntegrationError as exc:
+        return {"keys": None, "source": "published", "commitsCut": False, "bitbucketError": str(exc)}
+
+
 def _release_branch_counts(client, product, sc) -> list[dict]:
-    """Per published release from a release/ branch in the scope: its Jira issues (the published items' Jira IDs, i.e.
-    the ones found in the branch's commits) with their live status, all and bugs only. Newest version first."""
-    rows = []
-    for entry in release_generator.published_branches(product, sc["branches"]):
-        keys = sorted({k.upper() for k in ReleaseItem.objects.filter(release_version__product_id=product.id,
-                                                                     release_version__version=entry["version"])
-                       .exclude(jira_id__isnull=True).exclude(jira_id="").values_list("jira_id", flat=True)})
-        issues = client.issue_statuses(keys)
-        bugs = [k for k in keys if (issues.get(k, {}).get("issueType") or "") in settings.JIRA_BUG_ISSUE_TYPES]
-        rows.append({**entry, "issues": _status_counts(keys, issues), "bugs": _status_counts(bugs, issues),
-                     "notFound": sum(1 for k in keys if k not in issues)})
+    """Per published release from a release/ branch in the scope: its Jira issues (the keys in the branch's commits now)
+    with their live status, all and bugs only. Newest version first. Releases are counted in parallel."""
+    entries = release_generator.published_branches(product, sc["branches"])
+    saved = {e["version"]: _saved_keys(product, e["version"]) for e in entries}  # the database is read here only
+
+    def count(entry):
+        found = _branch_keys(entry)
+        keys = found.pop("keys")
+        if keys is None:
+            keys = saved[entry["version"]]
+        return _counted_row(client, entry, found, keys)
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        rows = list(pool.map(count, entries))
     rows.sort(key=lambda r: tuple(int(p) for p in r["version"].split(".")), reverse=True)
     return rows
+
+
+def _counted_row(client, entry, found, keys) -> dict:
+    issues = client.issue_statuses(keys)
+    # An issue moved to another project can be mentioned under its old and its new key: count it once, by the key it
+    # has in Jira now.
+    current, missing = {}, []
+    for key in sorted({k.upper() for k in keys}):
+        if key in issues:
+            current.setdefault(issues[key].get("key") or key, issues[key])
+        else:
+            missing.append(key)
+    counted = sorted(current) + missing
+    bugs = [k for k in current if (current[k].get("issueType") or "") in settings.JIRA_BUG_ISSUE_TYPES]
+    return {**entry, **found, "issues": _status_counts(counted, current), "bugs": _status_counts(bugs, current),
+            "notFound": len(missing), "notFoundKeys": missing[:20]}
 
 
 @api_view(["GET"])
 @permission_classes([JiraAccess])
 def dashboard(request):
-    """The ticket counts of the published release branches (none published yet: no counts) and integration health."""
+    """The ticket counts of the published release branches (none published yet: no counts) and integration health.
+
+    Reading every release branch's commits takes seconds, so the last counts are returned at once and refreshed in the
+    background once older than INTEGRATION_CACHE_SECONDS (`updatedAt` says when they were read). ?fresh=1 (the
+    Reload button) waits for new counts."""
     body = {}
     sc = scope.current()
     product = products.from_request(request)
     if jira_client.is_configured():
         client = JiraClient()
-        body["releaseBranches"] = _section(lambda: _release_branch_counts(client, product, sc))
+        fresh = request.query_params.get("fresh") == "1"
+
+        def counts():
+            rows, fetched_at = cache.cached_or_stale("Jira", "dashboard-counts", [product.id, sc["branches"]],
+                                                     lambda: _release_branch_counts(client, product, sc), fresh=fresh)
+            body["updatedAt"] = datetime.fromtimestamp(fetched_at).isoformat(timespec="seconds")
+            return rows
+
+        body["releaseBranches"] = _section(counts)
     else:
         body["releaseBranches"] = {"data": None, "error": None, "notConfigured": True}
     if bitbucket_client.is_configured():

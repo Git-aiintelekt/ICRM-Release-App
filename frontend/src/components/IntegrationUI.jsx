@@ -1,6 +1,7 @@
 import { useAuth } from '../context/AuthContext';
 import { formatDateTime } from '../lib/integrationData';
 import { Link } from '../lib/router';
+import { Spinner } from './Spinner';
 
 // Jira status, coloured by Jira's status category: to do (new), in progress (indeterminate), done.
 export function JiraStatusBadge({ status, category }) {
@@ -59,10 +60,11 @@ export function NotConfigured({ service, message }) {
   );
 }
 
-// Loading / error / not configured / empty, then the content.
-export function ApiState({ state, service, loadingText = 'Loading…', isEmpty, emptyText = 'Nothing to show.', children }) {
+// Loading (a spinner, or `loadingView`) / error / not configured / empty, then the content. loadingText is for screen
+// readers only.
+export function ApiState({ state, service, loadingText = 'Loading', loadingView, isEmpty, emptyText = 'Nothing to show.', children }) {
   if (state.loading && !state.data) {
-    return <p className="status-text">{loadingText}</p>;
+    return loadingView ?? <Spinner label={loadingText} />;
   }
   if (state.error) {
     if (state.status === 503 && /not configured/i.test(state.error)) {
@@ -150,7 +152,7 @@ export function HealthPanel({ status }) {
       {services.map(([name, s, scope]) => {
         const { state, tone } = serviceHealth(s);
         return (
-          <div key={name} className="health-card">
+          <div key={name} className={`health-card health-${tone}`}>
             <div className="health-head">
               <strong>{name}</strong>
               <span className={`status-badge status-${tone}`}>{state}</span>

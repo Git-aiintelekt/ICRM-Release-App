@@ -138,8 +138,9 @@ def jira_issue(key, *, status="Open", category="new", issue_type="Task", fix_ver
     }
 
 
-def jira_server(*, versions=None, missing_projects=(), count=None, search=None, bulk=None):
-    """A Jira with projects CS/IBP/CT/CP (minus missing_projects)."""
+def jira_server(*, versions=None, missing_projects=(), count=None, search=None, bulk=None, moved=None):
+    """A Jira with projects CS/IBP/CT/CP (minus missing_projects). moved: {old key: issue} that GET /issue/<old key>
+    answers (Jira following a move); any other single-issue lookup is a 404."""
     http = FakeHttp()
 
     def statuses(call):
@@ -158,6 +159,14 @@ def jira_server(*, versions=None, missing_projects=(), count=None, search=None, 
     http.on("POST", r"/rest/api/3/search/approximate-count", count or (lambda call: {"count": 0}))
     http.on("POST", r"/rest/api/3/search/jql", search or (lambda call: {"issues": [], "isLast": True}))
     http.on("POST", r"/rest/api/3/issue/bulkfetch", bulk or (lambda call: {"issues": [], "issueErrors": []}))
+
+    def single(call):
+        key = call["path"].rsplit("/", 1)[-1]
+        if key in (moved or {}):
+            return moved[key]
+        return 404, {"errorMessages": ["Issue does not exist or you do not have permission to see it."]}
+
+    http.on("GET", r"/rest/api/3/issue/[A-Z][A-Z0-9_]*-\d+", single)
     return http
 
 

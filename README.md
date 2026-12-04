@@ -183,8 +183,15 @@ also signs you in to Admin. Admin has release versions (with their product), cha
 - **Summary tiles** beside the title: how many releases are published, the latest one with its open tickets and
   open bugs, and how many integrations (Jira, Bitbucket) are connected.
 - **Jira tickets**: pick a published release; cards show total, open and resolved / closed tickets, and the same
-  for bugs. These are the Jira issues found in that release branch's commits, with their live status. All 0 until
-  a release branch is published.
+  for bugs. These are the Jira issues mentioned in the release branch's commits **now** (the commits not on the
+  previous version's branch, as Draft from Bitbucket reads them), with their live status, so issues committed after
+  the release was published count too; the published release notes don't change. An issue moved to another Jira
+  project is found under its old key and counted once. If Bitbucket can't be read, the counts fall back to the Jira IDs
+  saved when the release was published, and the page says so. All 0 until a release branch is published.
+- **Speed:** reading the branches takes several seconds, so the server keeps the last counts and returns them at once
+  ("Updated …" says when they were read); once older than `INTEGRATION_CACHE_SECONDS` it reads new ones in the
+  background for the next visit. Only the first visit after the server starts (or after Refresh now) waits.
+  **Reload** waits for newly read counts.
 - **Published release branches**: with more than one published, a table compares them.
 - **Integration health**: whether Jira and Bitbucket answer, last successful sync, last error.
 
@@ -198,7 +205,17 @@ also signs you in to Admin. Admin has release versions (with their product), cha
 - **At a glance** panel on wide screens (1280px and up): the version being read, its changes by kind (click one to
   filter) and **Back to top**.
 - **Each version**: Latest / Coming soon badge, date, summary, highlights, changes grouped by category (Jira numbers
-  link to Jira for admins), known issues, upgrade notes and the screenshot gallery.
+  link to Jira for admins), known issues, upgrade notes and the screenshot gallery. Within a category the **last
+  added change is on top**; changes added together (one upload, draft or CSV import) keep their own order. The public
+  page, email and exports use the same order.
+- **Releases follow their release branch:** when a product's release notes are viewed (signed in or public), a
+  background sync adds to each published release every Jira issue committed to its `release/` branch since, whatever
+  its Jira status, with its Jira summary, description and category. At most once per `INTEGRATION_CACHE_SECONDS` per
+  product; the page shows the new issues on the next view, on top. Skipped: keys Jira doesn't know (a typo in a
+  commit), issues already there under a new key (moved project), and issues an admin **deleted** from the release or
+  changed the Jira ID of: those are remembered (`integration_scope` rows of kind `REMOVED_ISSUE`) and never added
+  back. Each sync is in the audit log as "Bitbucket sync". `RELEASE_BRANCH_SYNC=false` turns it off. Code:
+  `integrations/release_sync.py`.
 - **Admins, per version**:
   - **Edit release**: change the date, status (released / coming soon, with an expected date), summary,
     highlights, known issues and upgrade notes; **Add change**; **Add changes from CSV**; **Edit** / **Delete** next
@@ -624,12 +641,17 @@ send **`X-Product: <id>`** (the header's product or client; none = the first pro
 | `BITBUCKET_WORKSPACE`, `BITBUCKET_EMAIL`, `BITBUCKET_API_TOKEN` / `BITBUCKET_ACCESS_TOKEN` | - | Bitbucket connection (or enter in the app) |
 | `BITBUCKET_REPOSITORIES` | `icrm-base-framework-master,icrm-b2b-master` | Starting repositories (more can be added in the app) |
 | `INTEGRATION_TIMEOUT_SECONDS`, `INTEGRATION_CACHE_SECONDS` | 15, 300 | Jira / Bitbucket request timeout and cache |
+| `RELEASE_BRANCH_SYNC` | `true` | Published releases add the Jira issues committed to their release branch afterwards, by themselves (see Release Notes) |
 
 Secrets live only in `.env`, which is git-ignored.
 
 ---
 
 ## Environments and deployment
+
+**Step-by-step staging guide:** [`docs/STAGING_DEPLOYMENT.md`](docs/STAGING_DEPLOYMENT.md) (server requirements, `.env`,
+database, waitress service, IIS / nginx, first sign-in, checks, updates and rollback). Claude Code follows it, with the
+rules in [`CLAUDE.md`](CLAUDE.md).
 
 | | Development | Staging / production |
 |---|---|---|

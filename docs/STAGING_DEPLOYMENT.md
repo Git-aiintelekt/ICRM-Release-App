@@ -139,7 +139,7 @@ The build ends with `✓ built in …` and creates `frontend\dist\index.html`.
 
 ```powershell
 # Only for an existing database:
-& "C:\Program Files\MySQL\MySQL Server 5.5\bin\mysqldump.exe" -u<user> -p --single-transaction <DB_NAME> > D:\backups\release_manager_before_deploy.sql
+& "C:\Program Files\MySQL\MySQL Server 5.5\bin\mysqldump.exe" -u<user> -p --single-transaction --result-file=D:\backups\release_manager_before_deploy.sql <DB_NAME>
 
 .venv\Scripts\python manage.py setup
 ```
@@ -325,7 +325,7 @@ After the first install, each update is the same seven steps, run from the code 
 
 ```powershell
 # 1. Back up the database and the upload folder
-& "C:\Program Files\MySQL\MySQL Server 5.5\bin\mysqldump.exe" -u<user> -p --single-transaction <DB_NAME> > D:\backups\release_manager_<date>.sql
+& "C:\Program Files\MySQL\MySQL Server 5.5\bin\mysqldump.exe" -u<user> -p --single-transaction --result-file=D:\backups\release_manager_<date>.sql <DB_NAME>
 # 2. Note the running version, for a rollback
 git rev-parse HEAD
 # 3. Get the new code
@@ -343,11 +343,19 @@ nssm restart ReleaseManager
 
 Then repeat the first two checks of step 10. Users may need a hard refresh (Ctrl+Shift+R) to load the new pages.
 
+Use `--result-file`, not `>`: Windows PowerShell's `>` saves the dump as UTF-16, which MySQL can't restore. PowerShell
+has no `<` either, so the restore below uses `source`.
+
 **Rollback:**
 
 1. `nssm stop ReleaseManager`
 2. `git checkout <the version noted in step 2>`, then rebuild the web pages (step 5 above).
-3. If the update ran new migrations, restore the backup: `mysql -u<user> -p <DB_NAME> < D:\backups\release_manager_<date>.sql`.
+3. If the update ran new migrations, restore the backup (forward slashes in the path):
+
+   ```powershell
+   & "C:\Program Files\MySQL\MySQL Server 5.5\bin\mysql.exe" -u<user> -p <DB_NAME> -e "source D:/backups/release_manager_<date>.sql"
+   ```
+
 4. `nssm start ReleaseManager`
 
 ## Troubleshooting

@@ -563,9 +563,10 @@ then finishes on the next `migrate`. After upgrading the server to MySQL 8, set 
 
 Take one before applying new migrations:
 ```powershell
-& "C:\Program Files\MySQL\MySQL Server 5.5\bin\mysqldump.exe" -uroot -p --single-transaction react_database > backups\react_database_<date>.sql
+& "C:\Program Files\MySQL\MySQL Server 5.5\bin\mysqldump.exe" -uroot -p --single-transaction --result-file=backups\react_database_<date>.sql react_database
 ```
-Restore with `mysql -uroot -p react_database < <file>`.
+Restore with `mysql -uroot -p react_database -e "source <file>"` (forward slashes in the path). Don't use `>` or `<` for
+this in Windows PowerShell: `>` saves UTF-16, which MySQL can't restore, and `<` isn't supported.
 
 ---
 

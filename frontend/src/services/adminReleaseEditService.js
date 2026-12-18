@@ -46,8 +46,17 @@ export function deleteImage(imageId) {
 }
 
 // One release's notes as an HTML file, emailed as an attachment. Resolves to { delivery, recipients, attachment }.
-export function emailReleaseNotes(releaseId, { to, cc, message }) {
-  return apiFetch(`/api/admin/releases/${releaseId}/email`, { method: 'POST', json: { to, cc, message } });
+// files: extra File objects to attach (sent as multipart then). Resolves to { delivery, recipients, attachment, files }.
+export function emailReleaseNotes(releaseId, { to, cc, message, files = [] }) {
+  if (!files.length) {
+    return apiFetch(`/api/admin/releases/${releaseId}/email`, { method: 'POST', json: { to, cc, message } });
+  }
+  const body = new FormData();
+  to.forEach((a) => body.append('to', a));
+  cc.forEach((a) => body.append('cc', a));
+  body.append('message', message);
+  files.forEach((f) => body.append('files', f));
+  return apiFetch(`/api/admin/releases/${releaseId}/email`, { method: 'POST', body });
 }
 
 // The same HTML file, downloaded (fetched with the sign-in token, so a plain link wouldn't work).

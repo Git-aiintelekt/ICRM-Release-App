@@ -2,6 +2,9 @@ import { useRef, useState } from 'react';
 import { ApiState, HeroStats, NotConfigured, serviceHealth } from '../components/IntegrationUI';
 import { SkeletonCards } from '../components/Spinner';
 import { formatDateTime, formatNumber, useApi } from '../lib/integrationData';
+import { useProduct } from '../context/ProductContext';
+import ClearCacheButton from '../components/ClearCacheButton';
+import { Link } from '../lib/router';
 import { getDashboard } from '../services/integrationsService';
 
 // Every number comes from /api/integrations/dashboard (one request; the server reuses cached Jira answers).
@@ -60,7 +63,83 @@ function TicketCards({ issues, bugs }) {
 
 // The counts of one published release: its Jira issues are the ones found in its release branch's commits. Before
 // any release branch is published, every count is 0.
-function ReleaseTickets({ rows }) {
+const STATUS_TONE = { done: 'done', indeterminate: 'progress', new: 'todo' };
+
+// One bar list: each name with its count and a bar as long as its share of the largest.
+function BarList({ title, rows, tone }) {
+  const max = Math.max(1, ...rows.map((r) => r.count));
+  return (
+    <div className="dash-panel">
+      <h3>{title}</h3>
+      {rows.length ? (
+        <ul className="dash-bars">
+          {rows.slice(0, 8).map((r) => (
+            <li key={r.name}>
+              <span className="dash-bar-name" title={r.name}>
+                {r.name}
+              </span>
+              <span className="dash-bar-count">{formatNumber(r.count)}</span>
+              <span className="dash-bar-track">
+                <span className={`dash-bar-fill tone-${tone ? tone(r) : 'blue'}`} style={{ width: `${(r.count / max) * 100}%` }} />
+              </span>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="cell-sub">Nothing to show.</p>
+      )}
+    </div>
+  );
+}
+
+// Under the counts: the selected release's open tickets, and its tickets by status, type and Jira project.
+function ReleaseBreakdown({ row, jiraUrl }) {
+  if (!row.byStatus) return null;
+  const open = row.openIssues ?? [];
+  return (
+    <div className="dash-panels">
+      <div className="dash-panel dash-panel-open">
+        <h3>
+          Open tickets <span className="dash-count">{formatNumber(row.issues.open)}</span>
+        </h3>
+        {open.length ? (
+          <ul className="dash-open">
+            {open.map((i) => (
+              <li key={i.key}>
+                {jiraUrl ? (
+                  <a className="dash-key" href={`${jiraUrl}/browse/${i.key}`} target="_blank" rel="noreferrer">
+                    {i.key}
+                  </a>
+                ) : (
+                  <span className="dash-key">{i.key}</span>
+                )}
+                <span className="dash-open-summary" title={i.summary}>
+                  {i.summary}
+                </span>
+                <span className="dash-status">{i.status}</span>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="dash-all-done">✓ Every ticket in {row.version} is done.</p>
+        )}
+        {row.issues.open > 0 && (
+          <Link className="dash-view-all" to={`/jira?release=${encodeURIComponent(row.version)}&state=open`}>
+            {row.issues.open > open.length
+              ? `View all ${formatNumber(row.issues.open)} open tickets →`
+              : 'Open them in Jira Tickets →'}
+          </Link>
+        )}
+      </div>
+      <BarList title="By status" rows={row.byStatus} tone={(r) => STATUS_TONE[r.category] ?? 'blue'} />
+      <BarList title="By issue type" rows={row.byType} />
+      <BarList title="By Jira project" rows={row.byProject} tone={() => 'violet'} />
+    </div>
+  );
+}
+
+function ReleaseTickets({ rows, jiraUrl }) {
+  const { product } = useProduct();
   const [version, setVersion] = useState(rows[0]?.version ?? '');
   const row = rows.find((r) => r.version === version) ?? rows[0];
 
@@ -88,6 +167,16 @@ function ReleaseTickets({ rows }) {
         </select>
       </label>
       <TicketCards issues={row.issues} bugs={row.bugs} />
+      <p className="dash-scope-note">
+        <strong>What these count:</strong> the Jira tickets named in commits on {branchNames(row)} (the {row.version}{' '}
+        release branch). A ticket that is open in Jira but no commit on this branch names, e.g. work for a later version,
+        isn&apos;t here, so Jira&apos;s own totals are higher.{' '}
+        <Link to="/jira?release=all&state=open">See every open ticket in Jira Tickets →</Link>
+      </p>
+      <ReleaseBreakdown row={row} jiraUrl={jiraUrl} />
+      {row.clientIssues && (
+        <p className="cell-sub dashboard-footnote">Only {product?.label}&apos;s Jira issues are counted (its Jira rules).</p>
+      )}
       {/* Only when Bitbucket couldn't be read: the counts are then the issues saved at publishing. */}
       {row.source === 'published' && (
         <p className="cell-sub dashboard-footnote">
@@ -167,7 +256,8 @@ function DashboardSkeleton() {
 }
 
 function DashboardPage() {
-  // The server answers with its last counts at once (refreshing them in the background); Reload waits for new ones.
+  // The server answers with its last counts at once (refreshing them in the background); Clear cache & refresh
+  // forgets every saved Jira answer and waits for new counts.
   const fresh = useRef(false);
   const dashboard = useApi(() => getDashboard({ fresh: fresh.current }).finally(() => (fresh.current = false)), []);
   const reload = () => {
@@ -193,15 +283,11 @@ function DashboardPage() {
                 <h2>Jira tickets</h2>
                 <div className="section-head-actions">
                   {data.updatedAt && <span className="cell-sub">Updated {formatDateTime(data.updatedAt)}</span>}
-                  <button type="button" className="button button-ghost button-reload" onClick={reload}
-                          disabled={dashboard.loading} aria-busy={dashboard.loading}>
-                    <span className={dashboard.loading ? 'reload-icon spinning' : 'reload-icon'} aria-hidden="true">↻</span>
-                    Reload
-                  </button>
+                  <ClearCacheButton onCleared={reload} busy={dashboard.loading} />
                 </div>
               </div>
               <Section section={data.releaseBranches} service="jira">
-                {(rows) => <ReleaseTickets rows={rows} />}
+                {(rows) => <ReleaseTickets rows={rows} jiraUrl={data.status?.jira?.baseUrl} />}
               </Section>
             </section>
 

@@ -6,8 +6,8 @@ import ProductPicker from './ProductPicker';
 const LOGO_URL = `${import.meta.env.BASE_URL}favicon.ico`;
 export const OPEN_ASSISTANT_EVENT = 'assistant:open';
 
-// Right side of the header: search the selected product's release notes from any page, and open the AI assistant.
-function HeaderTools({ aiEnabled }) {
+// Right side of the header: search the selected product's release notes from any page, and open the robot assistant.
+function HeaderTools({ assistant }) {
   const [text, setText] = useState('');
   const search = (event) => {
     event.preventDefault();
@@ -32,9 +32,9 @@ function HeaderTools({ aiEnabled }) {
           spellCheck={false}
         />
       </form>
-      {aiEnabled && (
+      {assistant && (
         <button type="button" className="header-ai" onClick={() => window.dispatchEvent(new Event(OPEN_ASSISTANT_EVENT))}>
-          <span aria-hidden="true">✦</span> Ask AI
+          <span aria-hidden="true">✦</span> Ask
         </button>
       )}
     </div>
@@ -88,7 +88,7 @@ function SiteHeader({ pathname, publicPage, menuOpen, onToggleMenu }) {
         {user && !user.mustChangePassword && <ProductPicker canAdd={user.isAdmin} />}
 
         <div className="site-header-spacer" />
-        {user && !user.mustChangePassword && <HeaderTools aiEnabled={Boolean(user.aiEnabled)} />}
+        {user && !user.mustChangePassword && <HeaderTools assistant={!user.hiddenMenus?.includes('robot')} />}
 
         <div className="site-account">
           {/* Signed in: the account name and the sign-out buttons are at the bottom of the left navigation. */}

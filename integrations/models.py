@@ -29,7 +29,9 @@ CLIENT_SOURCE = "CLIENT_SOURCE"
 CLIENT_ISSUE = "CLIENT_ISSUE"
 CLIENT_KINDS = (CLIENT_PROJECT, CLIENT_SOURCE, CLIENT_ISSUE)
 # The pages that can be turned off: Release Notes (the home page) and Settings (where they're turned back on) can't.
-HIDEABLE_MENUS = ("/dashboard", "/jira", "/bitbucket", "/commits", "/audit", "/upload")
+# "robot": the in-app assistant that walks along the bottom of every page (Settings → Menu turns it off too).
+ROBOT_MENU = "robot"
+HIDEABLE_MENUS = ("/dashboard", "/jira", "/bitbucket", "/commits", "/audit", "/upload", ROBOT_MENU)
 
 
 class IntegrationScope(models.Model):

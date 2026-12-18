@@ -2,7 +2,10 @@ import { useEffect, useMemo, useState } from 'react';
 import { ApiState, JiraStatusBadge, Warnings } from './IntegrationUI';
 import { formatDateTime, formatNumber, useApi } from '../lib/integrationData';
 import { getJiraFilters, getJiraIssues } from '../services/integrationsService';
+import ClearCacheButton from './ClearCacheButton';
 import { getReleases } from '../services/releaseService';
+
+const ALL_TICKETS = 'all'; // ?release=all: every ticket in Jira (the Dashboard links here)
 
 const STATES = [
   { value: '', label: 'Any status category' },
@@ -58,9 +61,10 @@ function LiveJiraTickets({ search }) {
 
   const releases = useApi(() => getReleases(), []);
   const versions = useMemo(() => newestFirst(releases.data ?? []).map((r) => r.version), [releases.data]);
-  // Always one release: the tickets are the Jira issues found in its release branch's commits (its published Jira
-  // IDs), newest release unless another is picked. No release published yet: no tickets.
-  const release = versions.includes(filters.release) ? filters.release : versions[0] ?? '';
+  // One release (its published Jira IDs), newest unless another is picked; or ALL_TICKETS: every ticket in Jira (for a
+  // client, the ones its Jira rules match), committed to a release branch or not.
+  const allTickets = filters.release === ALL_TICKETS;
+  const release = allTickets ? '' : versions.includes(filters.release) ? filters.release : versions[0] ?? '';
 
   const request = useMemo(
     () => ({
@@ -80,7 +84,7 @@ function LiveJiraTickets({ search }) {
   const token = page.tokens[page.index];
 
   const issues = useApi(
-    () => (release ? getJiraIssues({ ...request, pageToken: token, limit: PAGE_SIZE }) : Promise.resolve(null)),
+    () => (release || allTickets ? getJiraIssues({ ...request, pageToken: token, limit: PAGE_SIZE }) : Promise.resolve(null)),
     [requestKey, token]
   );
 
@@ -97,6 +101,16 @@ function LiveJiraTickets({ search }) {
 
   return (
     <div className="live-jira">
+      <div className="live-jira-toolbar">
+        <ClearCacheButton
+          busy={issues.loading}
+          onCleared={() => {
+            meta.reload();
+            releases.reload();
+            issues.reload();
+          }}
+        />
+      </div>
       <div className="audit-filters jira-filters">
         <label className="field">
           <span>Search</span>
@@ -150,8 +164,9 @@ function LiveJiraTickets({ search }) {
       <div className="audit-filters jira-filters">
         <label className="field">
           <span>Release version</span>
-          <select className="input" value={release} onChange={setFilter('release')} disabled={!versions.length}>
+          <select className="input" value={allTickets ? ALL_TICKETS : release} onChange={setFilter('release')}>
             {!versions.length && <option value="">{releases.loading ? 'Loading…' : 'No release published yet'}</option>}
+            <option value={ALL_TICKETS}>All Jira tickets (any release)</option>
             {versions.map((version) => (
               <option key={version} value={version}>
                 Version {version}

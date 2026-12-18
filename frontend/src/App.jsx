@@ -154,8 +154,8 @@ function Shell({ pathname, search }) {
           </Suspense>
         </main>
       </div>
-      {/* The Release assistant: signed-in pages only, once Claude is set up on the server. */}
-      {user?.aiEnabled && !user.mustChangePassword && !publicPage && (
+      {/* The robot assistant: signed-in pages only, unless an admin turned it off (Settings → Menu). */}
+      {user && !user.mustChangePassword && !publicPage && !user.hiddenMenus?.includes('robot') && (
         <Suspense fallback={null}>
           <AssistantChat />
         </Suspense>

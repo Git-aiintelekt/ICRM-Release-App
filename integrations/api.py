@@ -27,7 +27,7 @@ from rest_framework.response import Response
 
 from audit import models as audit
 from audit.service import record
-from config.api import IsAdmin, LoginThrottle
+from config.api import CacheClearThrottle, IsAdmin, LoginThrottle
 from jira.api import JiraAccess
 from releases import products
 from releases.models import Product, ProductRepository, ReleaseItem, ReleaseVersion
@@ -129,6 +129,17 @@ def status(request):
 
 
 @api_view(["POST"])
+@permission_classes([JiraAccess])
+@throttle_classes([CacheClearThrottle])
+def clear_cache(request):
+    """Forget every saved Jira / Bitbucket / GitHub answer (the Clear cache & refresh button), so a ticket closed or
+    moved in Jira a moment ago shows at once. The next page reads everything again."""
+    cache.invalidate()
+    record(request, audit.INTEGRATION_REFRESH, request.user, target="integrations", details="cache cleared")
+    return Response({"cleared": True})
+
+
+@api_view(["POST"])
 @permission_classes([IsAdmin])
 def refresh(request):
     """Drop cached responses and test each configured service now."""
@@ -213,10 +224,13 @@ def jira_issues(request):
         raise serializers.ValidationError({"createdTo": "The end date is before the start date."})
     client = JiraClient()
     release = (params.get("release") or "").strip()
-    keys = _release_keys(client, products.from_request(request), release) if release else None
+    product = products.from_request(request)
+    keys = _release_keys(client, product, release) if release else None
+    # No release: every ticket in Jira, but for a client only its own (its Jira rules as a JQL condition).
+    extra = None if release else client_rules.jql_clause(client_rules.rules_for(product))
     jql = client.build_jql(text=text, issue_types=_names(request, "type"), statuses=_names(request, "status"),
                            state=state, fix_versions=_fix_versions(request, scope.current()),
-                           created_from=created_from, created_to=created_to, keys=keys)
+                           created_from=created_from, created_to=created_to, keys=keys, extra=extra)
     shown = jql.split(" ORDER BY ")[0]
     if keys:  # the key list is long; say what it is instead
         shown = shown.replace(f"key in {jira_client.jql_list(keys)}", f"key in (the {len(keys)} issues of {release})")
@@ -368,12 +382,17 @@ def _release_branch_counts(client, product, sc) -> list[dict]:
     with their live status, all and bugs only. Newest version first. Releases are counted in parallel."""
     entries = release_generator.published_branches(product, sc["branches"])
     saved = {e["version"]: _saved_keys(product, e["version"]) for e in entries}  # the database is read here only
+    rules = client_rules.rules_for(product)
 
     def count(entry):
         found = _branch_keys(entry)
         keys = found.pop("keys")
         if keys is None:
-            keys = saved[entry["version"]]
+            keys = saved[entry["version"]]  # the client's own published issues already
+        elif client_rules.is_active(rules):
+            # A client sharing the product's branch: only its own issues, as its release notes were drafted.
+            found["clientIssues"] = True
+            keys = release_generator.client_issues(product, keys, rules)[2]
         return _counted_row(client, entry, found, keys)
 
     with ThreadPoolExecutor(max_workers=4) as pool:
@@ -395,7 +414,45 @@ def _counted_row(client, entry, found, keys) -> dict:
     counted = sorted(current) + missing
     bugs = [k for k in current if (current[k].get("issueType") or "") in settings.JIRA_BUG_ISSUE_TYPES]
     return {**entry, **found, "issues": _status_counts(counted, current), "bugs": _status_counts(bugs, current),
-            "notFound": len(missing), "notFoundKeys": missing[:20]}
+            "notFound": len(missing), "notFoundKeys": missing[:20], **_breakdown(current)}
+
+
+MAX_OPEN_LISTED = 5  # the Dashboard lists these; "View all" opens Jira Tickets for the rest
+
+
+def _tally(values) -> list[dict]:
+    counts: dict[str, int] = {}
+    for value in values:
+        counts[value or "—"] = counts.get(value or "—", 0) + 1
+    return [{"name": name, "count": n} for name, n in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))]
+
+
+def _breakdown(current: dict) -> dict:
+    """The release's issues by status (with its Jira category), issue type and Jira project, and the open ones
+    (not Done), for the Dashboard's panels under the counts."""
+    category = {}
+    for issue in current.values():
+        category.setdefault(issue.get("status") or "—", issue.get("statusCategory"))
+    open_issues = sorted(((key, i) for key, i in current.items() if i.get("statusCategory") != "done"),
+                         key=lambda kv: kv[0])
+    return {
+        "byStatus": [{**row, "category": category.get(row["name"])} for row in _tally(i.get("status") for i in current.values())],
+        "byType": _tally(i.get("issueType") for i in current.values()),
+        "byProject": _tally(key.split("-", 1)[0] for key in current),
+        "openIssues": [{"key": key, "summary": i.get("summary"), "status": i.get("status"), "issueType": i.get("issueType")}
+                       for key, i in open_issues[:MAX_OPEN_LISTED]],
+    }
+
+
+def release_counts(product, *, client=None, sc=None, fresh=False) -> tuple[list[dict], float]:
+    """The Dashboard's rows (each published release branch's Jira counts, breakdown and open tickets) and when they
+    were read: cached, the last value at once (see cached_or_stale). Also used by the in-app assistant."""
+    sc = sc or scope.current()
+    client = client or JiraClient()
+    rules = client_rules.rules_for(product)  # a changed rule must not show counts made with the old ones
+    return cache.cached_or_stale("Jira", "dashboard-counts",
+                                 [product.id, sc["branches"], {k: sorted(e["value"] for e in v) for k, v in rules.items()}],
+                                 lambda: _release_branch_counts(client, product, sc), fresh=fresh)
 
 
 @api_view(["GET"])
@@ -414,8 +471,7 @@ def dashboard(request):
         fresh = request.query_params.get("fresh") == "1"
 
         def counts():
-            rows, fetched_at = cache.cached_or_stale("Jira", "dashboard-counts", [product.id, sc["branches"]],
-                                                     lambda: _release_branch_counts(client, product, sc), fresh=fresh)
+            rows, fetched_at = release_counts(product, client=client, sc=sc, fresh=fresh)
             body["updatedAt"] = datetime.fromtimestamp(fetched_at).isoformat(timespec="seconds")
             return rows
 

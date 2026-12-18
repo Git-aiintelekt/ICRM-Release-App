@@ -239,3 +239,20 @@ class MaskedCredentialTests(SimpleTestCase):
         token = "ghp_" + "x" * 32 + "AbCd"
         self.assertEqual(masked(token), "••••••••AbCd")
         self.assertNotIn("ghp_", masked(token))
+
+
+class ClearCacheTests(IntegrationTestCase):
+    def test_jira_viewers_can_clear_and_it_is_audited(self):
+        from integrations.tests.fakes import FakeUser
+        with mock.patch("integrations.api.cache.invalidate") as invalidate, mock.patch("integrations.api.record") as audit_:
+            response = self.call(api.clear_cache, FakeUser(jira=True), method="post")
+        self.assertEqual(response.status_code, 200)
+        invalidate.assert_called_once_with()
+        self.assertEqual(audit_.call_args.kwargs["details"], "cache cleared")
+
+    def test_others_cannot(self):
+        from integrations.tests.fakes import FakeUser
+        with mock.patch("integrations.api.cache.invalidate") as invalidate:
+            self.assertEqual(self.call(api.clear_cache, FakeUser(), method="post").status_code, 403)
+            self.assertEqual(self.call(api.clear_cache, None, method="post").status_code, 401)
+        invalidate.assert_not_called()

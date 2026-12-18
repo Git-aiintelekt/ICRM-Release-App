@@ -127,6 +127,22 @@ class PublicReadThrottle(_ClientIPThrottle):
     scope = "public_read"
 
 
+class CacheClearThrottle(SimpleRateThrottle):
+    """Clear cache & refresh, per signed-in user (THROTTLE_CACHE_CLEAR)."""
+    scope = "cache_clear"
+
+    def get_cache_key(self, request, view):
+        return self.cache_format % {"scope": self.scope, "ident": getattr(request.user, "pk", None) or self.get_ident(request)}
+
+
+class AssistantThrottle(SimpleRateThrottle):
+    """In-app assistant (robot) questions per signed-in user (THROTTLE_ASSISTANT): no AI, but Jira is read."""
+    scope = "assistant"
+
+    def get_cache_key(self, request, view):
+        return self.cache_format % {"scope": self.scope, "ident": getattr(request.user, "pk", None) or self.get_ident(request)}
+
+
 class AiThrottle(SimpleRateThrottle):
     """AI requests per signed-in user (THROTTLE_AI)."""
     scope = "ai"

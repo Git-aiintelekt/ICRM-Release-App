@@ -76,6 +76,31 @@ class ReleaseEmailTests(SimpleTestCase):
         self.assertIn("Fix login loop", content)
         self.assertEqual(self.audit.call_args.args[1], "RELEASE_EMAIL")
 
+    def multipart(self, data):
+        request = self.factory.post("/api/x", data, format="multipart")
+        force_authenticate(request, user=ADMIN)
+        return api.email_release(request, release_id=5)
+
+    def test_files_are_attached_after_the_notes(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        response = self.multipart({"to": ["a@x.test", "b@x.test"], "message": "See attached",
+                                   "files": [SimpleUploadedFile("C:\\fake\\Plan.pdf", b"%PDF-1", "application/pdf"),
+                                             SimpleUploadedFile("shot.png", b"png", "image/png")]})
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["files"], ["Plan.pdf", "shot.png"])
+        sent = mail.outbox[0]
+        self.assertEqual(sent.to, ["a@x.test", "b@x.test"])
+        self.assertEqual([a[0] for a in sent.attachments], ["iCRM-release-notes-11.1.html", "Plan.pdf", "shot.png"])
+        self.assertIn("files Plan.pdf, shot.png", self.audit.call_args.kwargs["details"])
+
+    def test_unsafe_or_too_many_files_are_refused(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        bad = self.multipart({"to": ["a@x.test"], "files": [SimpleUploadedFile("run.exe", b"MZ")]})
+        self.assertEqual(bad.status_code, 400)
+        many = self.multipart({"to": ["a@x.test"], "files": [SimpleUploadedFile(f"{i}.txt", b"x") for i in range(6)]})
+        self.assertEqual(many.status_code, 400)
+        self.assertEqual(mail.outbox, [])
+
     def test_invalid_recipients_are_rejected(self):
         for data in ({"to": []}, {"to": ["not-an-address"]}, {"to": [f"u{i}@x.test" for i in range(21)]}):
             self.assertEqual(self.call(api.email_release, ADMIN, method="post", data=data).status_code, 400)

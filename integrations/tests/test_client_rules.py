@@ -209,3 +209,66 @@ class PickedBranchTests(IntegrationTestCase):
                                                    {"repository": "icrm-b2b-master", "branch": "b"}]}
         self.assertEqual(self.call(api.release_draft, ADMIN, method="post", data=twice).status_code, 400)
         self.assertEqual(self.call(api.release_branch_search, ADMIN, data=None, path="/api/x?q=c").status_code, 400)
+
+
+class DashboardCountTests(SimpleTestCase):
+    """A client's Dashboard counts only its own issues from the shared release branch."""
+
+    def setUp(self):
+        self.addCleanup(mock.patch.stopall)
+        mock.patch("integrations.api.release_generator.published_branches", return_value=[
+            {"version": "10.9.0", "branches": [{"repository": "icrm-b2b-master", "branch": "release/icrm_release_10_9_0_18122025"}]}]).start()
+        mock.patch("integrations.api._saved_keys", return_value=[]).start()
+        mock.patch("integrations.api._branch_keys", side_effect=lambda entry: {
+            "keys": ["CS-1", "CT-3", "CT-4"], "source": "branch", "commitsCut": False, "bitbucketError": None}).start()
+        mock.patch("integrations.release_generator._jira_issues", return_value={
+            k: {"project": k.split("-")[0], "sourceClients": []} for k in ("CS-1", "CT-3", "CT-4")}).start()
+        self.counted = mock.patch("integrations.api._counted_row", side_effect=lambda client, entry, found, keys: {**entry,
+            **found, "keys": keys}).start()
+
+    def rows(self, rules):
+        with mock.patch("integrations.api.client_rules.rules_for", return_value=rules):
+            return api._release_branch_counts(None, FakeProduct(), {"branches": {}})
+
+    def test_a_client_with_rules_counts_its_issues_only(self):
+        rules = {"projects": [{"id": 1, "value": "CT"}], "sources": [], "issues": []}
+        self.assertEqual(self.rows(rules)[0]["keys"], ["CT-3", "CT-4"])
+        self.assertTrue(self.rows(rules)[0]["clientIssues"])
+
+    def test_without_rules_every_issue_counts(self):
+        self.assertEqual(self.rows({"projects": [], "sources": [], "issues": []})[0]["keys"], ["CS-1", "CT-3", "CT-4"])
+
+
+class DashboardBreakdownTests(SimpleTestCase):
+    def test_issues_by_status_type_project_and_the_open_ones(self):
+        current = {
+            "CT-1": {"status": "Done", "statusCategory": "done", "issueType": "Bug", "summary": "a"},
+            "CT-2": {"status": "In Progress", "statusCategory": "indeterminate", "issueType": "Story", "summary": "b"},
+            "CS-3": {"status": "Done", "statusCategory": "done", "issueType": "Story", "summary": "c"},
+        }
+        body = api._breakdown(current)
+        self.assertEqual(body["byStatus"], [{"name": "Done", "count": 2, "category": "done"},
+                                            {"name": "In Progress", "count": 1, "category": "indeterminate"}])
+        self.assertEqual(body["byType"], [{"name": "Story", "count": 2}, {"name": "Bug", "count": 1}])
+        self.assertEqual(body["byProject"], [{"name": "CT", "count": 2}, {"name": "CS", "count": 1}])
+        self.assertEqual(body["openIssues"], [{"key": "CT-2", "summary": "b", "status": "In Progress", "issueType": "Story"}])
+
+
+class ClientJqlTests(SimpleTestCase):
+    def rules(self, projects=(), sources=(), issues=()):
+        make = lambda values: [{"id": i, "value": v} for i, v in enumerate(values, 1)]  # noqa: E731
+        return {"projects": make(projects), "sources": make(sources), "issues": make(issues)}
+
+    def test_no_rules_no_condition(self):
+        self.assertIsNone(client_rules.jql_clause(self.rules()))
+
+    def test_projects_dropdown_values_and_known_issues(self):
+        with mock.patch("integrations.client_rules.source_field", return_value={"id": "customfield_10163", "type": "option"}), \
+             mock.patch("integrations.client_rules.JiraClient") as jira:
+            jira.return_value.issue_statuses.return_value = {"CS-1": {}}
+            clause = client_rules.jql_clause(self.rules(["ct"], ["TT-Citi"], ["CS-1", "CS-999"]))
+        self.assertEqual(clause, '(project in ("CT") OR cf[10163] in ("TT-Citi") OR key in ("CS-1"))')
+
+    def test_nothing_searchable_matches_nothing(self):
+        with mock.patch("integrations.client_rules.source_field", return_value=None):
+            self.assertEqual(client_rules.jql_clause(self.rules(sources=["TT-Citi"])), "key is EMPTY")

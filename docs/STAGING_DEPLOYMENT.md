@@ -307,9 +307,10 @@ Do this once, together with the release manager, at `https://<host name>`.
    pages) to the people who need it. Self sign-up is limited to `@aiintelekt.com` addresses unless `.env` says
    otherwise.
 5. **AI (optional):** **Settings → Integrations → Anthropic API key (AI)**, **Save**, then reload the
-   page: the **✦ Ask AI** button appears at the bottom right. Skip it to keep the AI features off. With a key, each AI
-   request sends the selected product's release notes to `https://api.anthropic.com`.
-6. **Turn off unused pages (optional):** **Settings → Menu**.
+   page: the **Write with AI** buttons appear, and the robot's chat sends questions it doesn't recognise to Claude.
+   Skip it to keep the AI features off (the robot assistant works without it). With a key, each AI request sends the
+   selected product's release notes to `https://api.anthropic.com`.
+6. **Turn off unused pages (optional):** **Settings → Menu** (also the walking **Robot assistant**).
 7. **Check email:** on a server shell, `.venv\Scripts\python manage.py send_test_email you@aiintelekt.com` prints the
    mode and host and whether sending worked.
 
@@ -323,7 +324,8 @@ Do this once, together with the release manager, at `https://<host name>`.
 | Migrations | `.venv\Scripts\python manage.py showmigrations releases integrations` | `[X]` on every line (releases up to 0005, integrations up to 0008) |
 | Sign-in | Sign in with the new admin password | Dashboard opens |
 | Integrations | Settings → Integrations → Refresh and test connections | Jira and Bitbucket **Connected** |
-| AI (if a key was entered) | **✦ Ask AI** → "What's new in the latest version?" | An answer naming the version |
+| Robot assistant | Click the robot (or **✦ Ask**) → "Open tickets" | The latest release's Jira counts and open tickets |
+| AI (if a key was entered) | Edit a release → **Write with AI** | A summary and highlights in the form |
 | Products | Header → Product dropdown | iCRM, IUC, Sales Audit (and the clients added) |
 | Public link (if switched on) | Settings → Products → Copy, open in a private window | Release notes without Jira numbers, no sign-in |
 | Uploads | Publish a test version with a screenshot, then delete it | Screenshot shows; file appears in `UPLOAD_DIR\release-images` |

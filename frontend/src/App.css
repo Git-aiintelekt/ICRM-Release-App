@@ -2375,6 +2375,102 @@ a.stat-card:hover {
   box-sizing: border-box;
 }
 
+.secret-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  min-width: 0;
+}
+
+.secret-row .input {
+  flex: 1;
+  min-width: 0;
+}
+
+.secret-masked {
+  display: flex;
+  align-items: center;
+  background: #f6f8fb;
+  color: var(--text-h);
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-weight: 400;
+  letter-spacing: 1px;
+  cursor: default;
+}
+
+.secret-row-wrap {
+  flex-wrap: wrap;
+}
+
+.secret-masked {
+  justify-content: space-between;
+  gap: 6px;
+  padding-right: 4px;
+}
+
+.secret-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  user-select: all;
+}
+
+.secret-shown {
+  background: #fffbeb;
+  border-color: #fcd34d;
+  letter-spacing: 0;
+}
+
+.secret-eye {
+  display: inline-flex;
+  flex-shrink: 0;
+  padding: 4px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.secret-eye:hover:not(:disabled) {
+  background: #e8edf5;
+  color: var(--text-h);
+}
+
+.secret-ask {
+  display: flex;
+  flex-basis: 100%;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.secret-ask .password-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.secret-ask .form-error {
+  flex-basis: 100%;
+  margin: 0;
+  font-size: 12px;
+}
+
+.secret-note {
+  flex-basis: 100%;
+  font-weight: 400;
+}
+
+.secret-env {
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: #eef2f7;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: help;
+}
+
 .connection-label {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -5117,5 +5213,96 @@ a.stat-card:hover {
     width: 48px;
     padding: 0;
     justify-content: center;
+  }
+}
+
+/* ---------- Header tools: search and Ask AI (right side of the header) ---------- */
+
+.header-tools {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-right: 4px;
+}
+
+.header-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: clamp(200px, 24vw, 340px);
+  height: 34px;
+  padding: 0 12px;
+  border: 1px solid var(--border, #dde3ec);
+  border-radius: 999px;
+  background: #f6f8fb;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.header-search:focus-within {
+  border-color: #2563eb;
+  background: #fff;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+}
+
+/* One ring, on the pill: none on the box inside it. */
+.header-search input:focus,
+.header-search input:focus-visible,
+.header-search input:hover {
+  outline: none;
+  box-shadow: none;
+}
+
+.header-search input::-webkit-search-decoration {
+  -webkit-appearance: none;
+}
+
+.header-search svg {
+  flex-shrink: 0;
+  fill: none;
+  stroke: var(--text-muted);
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+
+.header-search input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  outline: none;
+  box-shadow: none;
+  background: transparent;
+  -webkit-appearance: none;
+  appearance: none;
+  color: var(--text-h);
+  font: inherit;
+  font-size: 14px;
+}
+
+.header-ai {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 999px;
+  background: linear-gradient(135deg, #4f46e5, #2563eb 55%, #0ea5e9);
+  color: #fff;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.header-ai:hover {
+  filter: brightness(1.08);
+}
+
+@media (max-width: 900px) {
+  .header-search {
+    display: none;
   }
 }

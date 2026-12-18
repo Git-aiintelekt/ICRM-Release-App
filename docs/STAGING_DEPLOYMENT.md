@@ -300,7 +300,7 @@ Do this once, together with the release manager, at `https://<host name>`.
 2. **Connect Jira and Bitbucket** (if not set in `.env`): **Settings / Integrations → Integrations → Jira and Bitbucket
    connection**. Enter the Jira site URL, email and API token, and the Bitbucket workspace, email and API token (and,
    for GitHub repositories, the GitHub token), then **Save** and **Refresh and test connections**. Tokens are stored
-   encrypted and never shown again.
+   encrypted and shown masked; the eye shows one in full only after the admin re-enters their password (audited).
 3. **Set up products and clients:** **Settings → Products**. iCRM, IUC and Sales Audit exist already; add each IUC client
    and link its repository (a Bitbucket slug, or a GitHub `owner/name`).
 4. **Grant access:** **Settings → Users & access**. Give `FULLADMIN` (admin) or `JIRA_VIEWER` (Jira and Bitbucket

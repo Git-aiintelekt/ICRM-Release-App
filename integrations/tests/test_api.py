@@ -1,7 +1,7 @@
 """Authorization, status/refresh, and the dashboard (MOCKED external responses)."""
 from unittest import mock
 
-from django.test import override_settings
+from django.test import SimpleTestCase, override_settings
 
 from audit import models as audit
 from integrations import api
@@ -229,3 +229,13 @@ class ScopeAdminTests(IntegrationTestCase):
         self.repository_changes = (["new-repo"], [])
         self.assertEqual(self.add(ADMIN, kind="REPOSITORY_HIDDEN", value="icrm-base-framework-master").status_code, 201)
         self.assertEqual(self.add(ADMIN, kind="REPOSITORY_HIDDEN", value="new-repo").status_code, 400)  # not from .env
+
+
+class MaskedCredentialTests(SimpleTestCase):
+    def test_a_token_is_never_returned_whole(self):
+        from integrations.api import masked
+        self.assertIsNone(masked(""))
+        self.assertEqual(masked("short-token"), "••••••••")
+        token = "ghp_" + "x" * 32 + "AbCd"
+        self.assertEqual(masked(token), "••••••••AbCd")
+        self.assertNotIn("ghp_", masked(token))

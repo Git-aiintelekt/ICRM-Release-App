@@ -738,7 +738,7 @@ function MessageBook({ templates, current, onUse, onSaved, onClose }) {
           ) : (
             <>
               <div className="message-toolbar">
-                <input className="input" type="search" value={query} onChange={(event) => { setQuery(event.target.value); setPage(1); }} placeholder="Search saved messages…" aria-label="Search saved messages" autoFocus />
+                <input className="input" type="search" autoComplete="off" value={query} onChange={(event) => { setQuery(event.target.value); setPage(1); }} placeholder="Search saved messages…" aria-label="Search saved messages" autoFocus />
                 <button type="button" className="button button-primary" onClick={() => startNew(false)}>
                   + New message
                 </button>

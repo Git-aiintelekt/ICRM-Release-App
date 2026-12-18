@@ -79,7 +79,7 @@ function Branches({ slug, status, onScopeChange }) {
         </div>
       )}
       <input
-        type="search"
+        type="search" autoComplete="off"
         className="input search-input"
         placeholder="Search branch name…"
         aria-label="Search branches"

@@ -4,7 +4,7 @@ A version is a branch named release/icrm_release_<version>_<date>, e.g. release/
 version 10.9.0 started on 18 Dec 2025 (DDMMYYYY; older branches use DDMMYY). Its changes are the commits on that
 branch that aren't on the previous version's branch in the same repository (git's include/exclude): the work that
 came into this version. Jira keys are taken from those commit messages, and each issue's summary, description and
-type come from Jira.
+type come from Jira. In GitHub repositories a commit without a Jira key is a change itself (commit_change).
 
 The result has the same shape as an uploaded Word document (releases.api.parse_upload), so the same review screen
 shows it and nothing is saved until an admin publishes it.
@@ -23,6 +23,7 @@ from .bitbucket_client import MAX_COMMIT_PAGES, extract_jira_keys
 from .http import BadQuery
 from .jira_client import ISSUE_KEY_RE, JiraClient
 from .models import BRANCH, IntegrationScope
+from .repo_names import is_github
 
 RELEASE_PREFIX = "release/"
 # icrm_release_10_9_0_18122025, optionally under release/. Copies with anything before or after (backups,
@@ -202,6 +203,12 @@ def _commits(client: repos.Client, slug: str, branch: str, previous: str | None)
     return result["messages"], result["cut"]
 
 
+def message_keys_text(message: str, github: bool) -> str:
+    """Where a commit names its Jira issues: in a GitHub repository only the first line (a key further down is an
+    example or a reference, e.g. "pulled in tickets such as CS-4701"); in Bitbucket the whole message, as before."""
+    return (message or "").strip().split("\n", 1)[0] if github else message
+
+
 def commit_keys(client: repos.Client, repositories: list[dict]) -> tuple[list[str], int, list[str]]:
     """The Jira keys mentioned in each repository's version commits ({repository, branch, previousBranch}), in the
     order first seen: (keys, number of commits read, repositories whose commit list was cut short)."""
@@ -212,12 +219,65 @@ def commit_keys(client: repos.Client, repositories: list[dict]) -> tuple[list[st
         count += len(messages)
         if cut:
             cut_repos.append(repo["repository"])
+        own_line = is_github(repo["repository"])
         for message in messages:
-            for key in extract_jira_keys(message):
+            for key in extract_jira_keys(message_keys_text(message, own_line)):
                 if ISSUE_KEY_RE.match(key) and key not in seen:
                     seen.add(key)
                     keys.append(key)
     return keys, count, cut_repos
+
+
+# GitHub repositories often have no Jira: there a commit without a Jira key is a change itself, its subject the title.
+# Conventional prefixes ("feat:", "fix(ui):") give the category; ones that aren't about the product are left out.
+CONVENTIONAL_RE = re.compile(r"^(?P<type>[a-z]+)(\([^)]*\))?!?:\s*", re.I)
+CONVENTIONAL_CATEGORY = {"feat": Category.NEW_FEATURE, "feature": Category.NEW_FEATURE, "fix": Category.BUG_FIX,
+                         "bugfix": Category.BUG_FIX, "hotfix": Category.BUG_FIX, "security": Category.SECURITY,
+                         "sec": Category.SECURITY, "perf": Category.IMPROVEMENT, "refactor": Category.IMPROVEMENT,
+                         "improve": Category.IMPROVEMENT, "docs": Category.IMPROVEMENT}
+CONVENTIONAL_SKIP = {"chore", "ci", "test", "tests", "build", "style", "wip"}
+MERGE_RE = re.compile(r"^Merge (pull request|branch|remote-tracking branch|tag)\b", re.I)
+TRAILER_RE = re.compile(r"^(co-authored-by|signed-off-by|reviewed-by|change-id):", re.I)
+
+
+def commit_change(message: str) -> dict | None:
+    """A GitHub commit message without a Jira key -> a change {category, title, description}, or None for merges,
+    chores and empty messages."""
+    lines = (message or "").strip().splitlines()
+    if not lines or MERGE_RE.match(lines[0]):
+        return None
+    subject = lines[0].strip()
+    category = None
+    prefix = CONVENTIONAL_RE.match(subject)
+    if prefix and (prefix["type"].lower() in CONVENTIONAL_CATEGORY or prefix["type"].lower() in CONVENTIONAL_SKIP):
+        kind = prefix["type"].lower()
+        if kind in CONVENTIONAL_SKIP:
+            return None
+        category = CONVENTIONAL_CATEGORY[kind]
+        subject = subject[prefix.end():].strip()
+    if not subject:
+        return None
+    title = subject[0].upper() + subject[1:]
+    body = "\n".join(line for line in lines[1:] if not TRAILER_RE.match(line.strip())).strip()
+    return {"category": category or categorize(title), "title": title[:TITLE_MAX],
+            "description": body[:DESCRIPTION_MAX] or None, "jiraId": None, "images": []}
+
+
+def commit_changes(client: repos.Client, repositories: list[dict]) -> list[dict]:
+    """The changes written in the GitHub repositories' version commits that have no Jira key (newest first, one per
+    title). Bitbucket repositories are left out: there the Jira keys are the changes."""
+    github = [r for r in repositories if is_github(r["repository"])]
+    changes, seen = [], set()
+    for repo in github:
+        messages, _ = _commits(client, repo["repository"], repo["branch"], repo["previousBranch"])  # cached read
+        for message in messages:
+            if extract_jira_keys(message_keys_text(message, True)):
+                continue
+            change = commit_change(message)
+            if change and change["title"].lower() not in seen:
+                seen.add(change["title"].lower())
+                changes.append(change)
+    return changes
 
 
 def branch_repositories(client: repos.Client, branches: list[dict]) -> list[dict]:
@@ -334,7 +394,9 @@ def generate(product, version: str, chosen: list[dict] | None = None) -> dict:
         entry = next((v for v in versions(product) if v["version"] == version), None)
     if entry is None:
         raise BadQuery(f"No release/ branch for version {version} was found in the repositories of {product.label}.")
-    keys, commit_count, cut_repos = commit_keys(repos.Client(), entry["repositories"])
+    client = repos.Client()
+    keys, commit_count, cut_repos = commit_keys(client, entry["repositories"])
+    from_commits = commit_changes(client, entry["repositories"])
     warnings = [f"{slug}: only the newest {MAX_COMMIT_PAGES * 100} commits were read." for slug in cut_repos]
     for repo in entry["repositories"]:
         if not repo["previousBranch"]:
@@ -352,11 +414,15 @@ def generate(product, version: str, chosen: list[dict] | None = None) -> dict:
         warnings.append(f"{len(open_keys)} issue(s) are not done in Jira yet: {', '.join(open_keys[:20])}"
                         f"{' …' if len(open_keys) > 20 else ''}. Remove them before publishing if they aren't in "
                         "this release.")
-    if not keys:
-        warnings.append("No Jira keys were found in the commit messages.")
     if client_rules.is_active(rules):
         warnings.insert(0, f"Only {product.label}'s issues are kept: {len(kept)} of {len(keys)} "
                            f"({client_rules.describe(rules)}).")
+        if from_commits:  # the rules name Jira issues; a commit without one can't be shown to be this client's
+            warnings.append(f"{len(from_commits)} GitHub commit(s) without a Jira key were left out: "
+                            f"{product.label} keeps only its own Jira issues.")
+            from_commits = []
+    if not keys and not from_commits:
+        warnings.append("No Jira keys were found in the commit messages.")
 
     items = []
     for key in kept:
@@ -366,8 +432,9 @@ def generate(product, version: str, chosen: list[dict] | None = None) -> dict:
         items.append({"category": category_for(issue["issueType"], issue["labels"], issue["summary"]),
                       "title": (issue["summary"] or key)[:TITLE_MAX], "description": issue["description"],
                       "jiraId": key, "images": []})
+    items += from_commits
     order = {c: i for i, c in enumerate(Category.values)}
-    items.sort(key=lambda i: (order[i["category"]], i["jiraId"]))
+    items.sort(key=lambda i: (order[i["category"]], i["jiraId"] or "~"))  # stable: commits keep newest-first
 
     branches = ", ".join(f"{r['repository']}:{r['branch']}" for r in entry["repositories"])
     compared = ", ".join(f"{r['previousBranch']}" for r in entry["repositories"] if r["previousBranch"]) or "nothing"
@@ -384,8 +451,11 @@ def generate(product, version: str, chosen: list[dict] | None = None) -> dict:
         "images": [],
         "items": items,
         "warnings": [f"Read {commit_count} commits on {branches} that aren't on {compared}; "
-                     f"{len(keys)} Jira issue(s) mentioned."] + warnings,
+                     f"{len(keys)} Jira issue(s) mentioned"
+                     + (f", {len(from_commits)} change(s) from GitHub commit messages." if from_commits else ".")]
+                    + warnings,
         "existingVersion": entry["published"],
         "source": {"repositories": entry["repositories"], "commits": commit_count, "jiraIssues": len(keys),
+                   "commitChanges": len(from_commits),
                    "clientIssues": len(kept) if client_rules.is_active(rules) else None},
     }

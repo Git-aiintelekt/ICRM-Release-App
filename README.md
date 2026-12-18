@@ -168,7 +168,8 @@ also signs you in to Admin. Admin has release versions (with their product), cha
   **Shared (all clients)**). Every page reloads for that choice, and the browser remembers it. Admins get a **+**
   beside each picker to add a product, or a client of the selected product (**+ Client** while it has none).
 - **Light theme** for everyone (`data-theme="light"` in `frontend/index.html`); there is no theme menu.
-- **Header**: a slim 48px bar with the logo and the pickers.
+- **Header**: a slim 48px bar with the logo and the pickers; on the right a **search box** (type, press Enter: Release
+  Notes opens filtered by it, `/?q=…`; hidden below 900px) and, once AI is on, **✦ Ask AI** (opens the assistant).
 - **Left sidebar**: your account and **Sign out** at the bottom (this device; the API's `auth/logout-all` still ends
   every device's sign-in), and the pages you may open, minus any an admin turned off in **Settings → Menu**. On wide screens, **Collapse** shrinks it to icons (hover an icon for its
   name; remembered per browser). Below 900px it is a drawer opened from the menu button in the header.
@@ -279,7 +280,7 @@ deletes, emails, access changes, integration and product changes. Filter, load m
 | **Users & access** | Every user: grant or remove admin (`FULLADMIN`) and Jira access (`JIRA_VIEWER`), enable or disable the account. Accounts are disabled, never deleted (uploads and the audit log refer to them). You can't remove your own admin role. |
 | **Audit log** | As the Audit Logs page. |
 | **Products** | Add products; per product: its **Shared (all clients)** repositories, its clients (add, remove) and each client's repositories; each one's **public link** with **Copy** and **New link**. See [Products and clients](#products-and-clients). |
-| **Integrations** | **Refresh and test connections** (clears the cache), integration health, the **Jira and Bitbucket connection** (URL, emails, workspace, tokens; saved encrypted, never shown again), **What the screens show** (the selected product's repositories, branches per repository, Jira projects, Jira fix versions) and the settings that stay in `.env`. |
+| **Integrations** | **Refresh and test connections** (clears the cache), integration health, the **Jira and Bitbucket connection** (URL, emails, workspace, tokens and the Anthropic key; saved encrypted. A saved key shows as `••••••••` plus its last 4 characters, with **Edit**, **Remove** (keys saved in the app) and an **eye** that shows it in full for 30 seconds after you re-enter your own password; viewing, and a wrong password, are audited, and attempts count with the sign-in limit), **What the screens show** (the selected product's repositories, branches per repository, Jira projects, Jira fix versions) and the settings that stay in `.env`. |
 | **Menu** | Turn left-menu pages on or off for everyone (Dashboard, Jira Tickets, Repositories, Commits & Pull Requests, Audit Logs, Import / Export). A page that is off is gone from the menu and closed by its address too; admins then start on Release Notes. Release Notes and Settings always stay on. Stored as `MENU_HIDDEN` rows in `integration_scope`, audited as `INTEGRATION_SCOPE`. |
 
 ---
@@ -498,24 +499,18 @@ Example: this app's own repository, `https://github.com/Git-aiintelekt/ICRM-Rele
    commits not on the 1.0.0 branch. The first version, with no older branch, takes every commit on it.
 5. **Draft and publish.** **Import / Export → Draft from Bitbucket** (GitHub too) → pick the version → **Draft release
    notes** → review → **Publish**. It appears on **Release Notes**.
-6. **Jira keys make the changes.** Each change in a draft is a Jira issue whose key (e.g. `CT-123`) is in a commit
-   message. Commits without a key add nothing, so write the key in every commit message (`CT-123 Fix backup
-   commands`). For a branch with no keys, publish it and add changes by hand (**Edit release → Add change**), or
-   upload a Word or CSV file instead.
-- **Counts:** open = status category not Done; resolved / closed = Done **and** a status in `JIRA_RESOLVED_STATUSES` /
-  `JIRA_CLOSED_STATUSES` (anything else Done is "other done"); bugs = `JIRA_BUG_ISSUE_TYPES`. Configured names Jira
-  doesn't have are ignored and reported, never sent in JQL.
-- **Scope (Settings → Integrations → What the screens show):** branches per repository and Jira fix versions. With
-  branches added, Bitbucket lists only those, and Commits & Pull Requests show only commits on them and PRs into or
-  out of them. With fix versions added, Jira counts and lists cover only those (this overrides
-  `JIRA_FIX_VERSION_MAP`). Each name is checked in Bitbucket / Jira before it's saved; changes are audited as
-  `INTEGRATION_SCOPE`. Jira projects can be added on top of `JIRA_PROJECT_KEYS` there too.
-- **Commits → Jira:** keys of the configured projects in commit messages and PR titles are looked up live. A commit
-  never marks an issue resolved.
-- **Release-wise summaries** (`GET /api/integrations/jira/releases`): listed under Jira's own fix version names, tied
-  to the app's versions only through `JIRA_FIX_VERSION_MAP`.
-- **Caching:** answers are kept in memory for `INTEGRATION_CACHE_SECONDS` (default 300); **Refresh** clears them.
-  Nothing from Jira or Bitbucket is copied into the database.
+6. **Where the changes come from.** In a **GitHub** repository every commit is a change, with or without Jira:
+   - a commit **with** a Jira key on its **first line** (`CT-123 …`) becomes that Jira issue (title, description, type
+     from Jira). A key further down the message is only a mention (e.g. "tickets such as CS-4701") and is ignored;
+   - a commit **without** one becomes a change itself: its first line is the title, the rest the description
+     (`Co-Authored-By` / `Signed-off-by` lines dropped). The category comes from a prefix (`feat:` New feature,
+     `fix:` Bug fix, `security:`, `perf:` / `refactor:` Improvement) or else from the wording ("Fix …", "Add …").
+   - Left out: merge commits ("Merge pull request …"), `chore:`, `ci:`, `test:`, `build:`, `style:` commits, and
+     repeats of the same title.
+   - A client with **Jira rules** keeps only its Jira issues: commits without a key are left out (the draft says how
+     many).
+   - In **Bitbucket** repositories only Jira keys make changes, as before. The automatic sync after publishing adds
+     only Jira issues; new key-less commits come in with the next version's draft.
 
 ---
 
@@ -814,6 +809,7 @@ and pull request once the project is in a Bitbucket repository.
 | Port 8000 in use | `runserver 8001` |
 | No **✦ Ask AI** button | Enter the Anthropic API key in Settings → Integrations (or `ANTHROPIC_API_KEY` in `.env` and restart), then reload the page |
 | AI says the key is wrong, or "too many requests" | Check the key at platform.claude.com; the per-user limit is `THROTTLE_AI` (60/hour) |
+| A Jira issue in a GitHub draft that isn't part of it | Its key is on a commit's first line; for GitHub only first-line keys count |
 | `ModuleNotFoundError: anthropic` | `.venv\Scripts\pip install -r requirements.txt`, then restart |
 | "Loading…" stays on a page | The browser has an old build: hard-refresh (Ctrl+Shift+R) |
 

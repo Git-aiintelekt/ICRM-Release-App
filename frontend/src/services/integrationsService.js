@@ -48,3 +48,6 @@ export const getPullRequests = (slug, { state, branch, page = 1, limit = 25 } = 
 export const getCredentials = () => apiFetch(`${BASE}/credentials`);
 // { jiraBaseUrl: '...', jiraApiToken: '...' }: only the settings to change; '' or null removes a saved value.
 export const saveCredentials = (changes) => apiFetch(`${BASE}/credentials`, { method: 'PUT', json: changes });
+// One saved key in full: needs the admin's own password; audited.
+export const revealCredential = (name, password) =>
+  apiFetch(`${BASE}/credentials/reveal`, { method: 'POST', json: { name, password } });

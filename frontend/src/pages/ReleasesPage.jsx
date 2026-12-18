@@ -5,7 +5,7 @@ import { useAuth } from '../context/AuthContext';
 import { useProduct } from '../context/ProductContext';
 import { publicKeyOf, publicLink } from '../lib/navigation';
 import { CATEGORIES, CATEGORY_ORDER, formatReleaseDate, versionAnchor } from '../lib/releaseFormat';
-import { Link } from '../lib/router';
+import { Link, useLocation } from '../lib/router';
 import { getAuthOptions } from '../services/authService';
 import { getPublicProduct, getPublicReleases, getReleases } from '../services/releaseService';
 
@@ -200,7 +200,15 @@ function ReleasesPage({ publicView = false }) {
   const [releases, setReleases] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
-  const [query, setQuery] = useState('');
+  const [query, setQuery] = useState(() => (publicView ? '' : new URLSearchParams(window.location.search).get('q') ?? ''));
+  const { search: urlSearch } = useLocation();
+  // The header's search box sends ?q=...: follow it while this page stays open (state adjusted during render).
+  const [seenSearch, setSeenSearch] = useState(urlSearch);
+  if (urlSearch !== seenSearch) {
+    setSeenSearch(urlSearch);
+    const q = new URLSearchParams(urlSearch).get('q');
+    if (!publicView && q !== null) setQuery(q);
+  }
   const [category, setCategory] = useState('ALL');
   const [activeAnchor, setActiveAnchor] = useState(null);
 
@@ -343,6 +351,7 @@ function ReleasesPage({ publicView = false }) {
               <input
                 type="search"
                 className="input search-input"
+                autoComplete="off"
                 placeholder={publicView ? 'Search changes…' : 'Search changes or Jira ID…'}
                 aria-label="Search release notes"
                 value={query}

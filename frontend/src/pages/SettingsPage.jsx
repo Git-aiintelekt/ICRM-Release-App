@@ -128,7 +128,7 @@ function UsersTab() {
     <>
       <div className="settings-toolbar">
         <input
-          type="search"
+          type="search" autoComplete="off"
           className="input search-input"
           placeholder="Search name or email…"
           aria-label="Search users"
@@ -269,7 +269,7 @@ export function AuditTab() {
         </label>
         <label className="field">
           <span>User</span>
-          <input className="input" type="search" placeholder="Any email or user" value={filters.username} onChange={setFilter('username')} />
+          <input className="input" type="search" autoComplete="off" placeholder="Any email or user" value={filters.username} onChange={setFilter('username')} />
         </label>
         <label className="field">
           <span>From</span>

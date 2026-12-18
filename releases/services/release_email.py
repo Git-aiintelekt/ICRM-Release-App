@@ -110,11 +110,14 @@ def notes_text(release: dict) -> str:
 
 
 def build_email(release: dict, *, to: list[str], cc: list[str], message: str, sender_name: str,
-                reply_to: str | None = None) -> EmailMultiAlternatives:
+                reply_to: str | None = None, files: list[tuple[str, bytes, str]] = ()) -> EmailMultiAlternatives:
+    """files: extra attachments the sender added, [(name, content, mime type)], after the notes."""
     intro = (message.strip() + "\n\n") if message.strip() else ""
     body = (f"{intro}{notes_text(release)}\nFull release notes with screenshots: {page_url(release)}\n"
             f"The notes are also attached as {file_name(release)}.\n\nSent by {sender_name} from Release Manager.\n")
     email = EmailMultiAlternatives(subject=f"{_product(release)} Release {release['version']} - release notes", body=body,
                                    to=to, cc=cc, reply_to=[reply_to] if reply_to else None)
     email.attach(file_name(release), notes_html(release), "text/html")
+    for name, content, mimetype in files:
+        email.attach(name, content, mimetype)
     return email

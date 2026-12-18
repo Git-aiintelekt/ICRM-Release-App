@@ -16,6 +16,7 @@ Products: GET /api/products (signed in; the header's product and client pickers)
 import logging
 import re
 import smtplib
+from pathlib import Path
 
 from django.conf import settings
 from django.db import IntegrityError, transaction
@@ -31,7 +32,7 @@ from rest_framework.response import Response
 from audit import models as audit
 from audit.service import record
 from accounts.authentication import BearerTokenAuthentication
-from config.api import (AiThrottle, CamelCaseJSONParser, IsAdmin, IsSignedIn, NotFound, PublicReadThrottle, bad_request,
+from config.api import (AiThrottle, AssistantThrottle, CamelCaseJSONParser, IsAdmin, IsSignedIn, NotFound, PublicReadThrottle, bad_request,
                         not_found)
 from config.mail import delivery_mode
 from integrations import release_generator, release_sync
@@ -39,7 +40,7 @@ from integrations import release_generator, release_sync
 from . import products
 from .models import CATEGORY_ORDER, Category, EmailContact, EmailTemplate, Product, ReleaseImage, ReleaseItem, ReleaseUpload, ReleaseVersion, Status
 from .models import new_public_key as new_key
-from .services import ai_assistant, image_store, release_email
+from .services import ai_assistant, app_assistant, image_store, release_email
 from .services.csv_parser import CsvParseError, parse_csv
 from .services.docx_parser import MAX_BYTES, DocxParseError, parse_docx
 from .services.latest import refresh_latest
@@ -49,6 +50,10 @@ log = logging.getLogger(__name__)
 
 MAX_IMAGES = 40
 MAX_RECIPIENTS = 20
+# Files an admin attaches to a release notes email, besides the notes themselves.
+MAX_EMAIL_FILES, MAX_EMAIL_FILES_BYTES = 5, 15 * 1024 * 1024
+EMAIL_FILE_TYPES = {".pdf", ".doc", ".docx", ".xls", ".xlsx", ".csv", ".ppt", ".pptx", ".txt", ".png", ".jpg", ".jpeg",
+                    ".gif", ".zip"}
 VERSION_PATTERN = r"^[0-9A-Za-z][0-9A-Za-z._-]*$"
 EXISTING_VERSION = ("{product} version {version} already exists. An upload can only add a new version: edit, add or delete its "
                     "changes on the Release Notes page, or delete the whole version first and upload it again.")
@@ -616,18 +621,38 @@ class ReleaseEmailSerializer(serializers.Serializer):
     message = serializers.CharField(required=False, allow_blank=True, default="", max_length=2000)
 
 
+def email_files(request) -> list[tuple[str, bytes, str]]:
+    """The files attached to the email form (multipart "files"), checked: at most MAX_EMAIL_FILES, MAX_EMAIL_FILES_BYTES
+    together, only EMAIL_FILE_TYPES. Names are reduced to their last part."""
+    uploads = request.FILES.getlist("files") if hasattr(request, "FILES") else []
+    if len(uploads) > MAX_EMAIL_FILES:
+        raise bad_request(f"Attach at most {MAX_EMAIL_FILES} files.")
+    if sum(f.size for f in uploads) > MAX_EMAIL_FILES_BYTES:
+        raise bad_request(f"The attachments are larger than {MAX_EMAIL_FILES_BYTES // (1024 * 1024)} MB together.")
+    files = []
+    for upload in uploads:
+        name = re.sub(r"[\\/\r\n\t\x00]", "_", upload.name.replace("\\", "/").rsplit("/", 1)[-1]).strip()[:150] or "file"
+        if Path(name).suffix.lower() not in EMAIL_FILE_TYPES:
+            raise bad_request(f"{name}: this kind of file can't be attached. Allowed: "
+                              f"{', '.join(sorted(t[1:] for t in EMAIL_FILE_TYPES))}.")
+        files.append((name, upload.read(), upload.content_type or "application/octet-stream"))
+    return files
+
+
 @api_view(["POST"])
 @permission_classes([IsAdmin])
-@parser_classes([CamelCaseJSONParser])
+@parser_classes([CamelCaseJSONParser, MultiPartParser, FormParser])
 def email_release(request, release_id):
+    """JSON {to, cc, message}, or multipart with the same fields (to / cc repeated) and "files" to attach."""
     release = _release_or_404(pk=release_id)
     body = _valid(ReleaseEmailSerializer, request)
+    files = email_files(request)
     to = list(dict.fromkeys(a.lower() for a in body["to"]))
     cc = [a for a in dict.fromkeys(a.lower() for a in body["cc"]) if a not in to]
     user = request.user
     email = release_email.build_email(release, to=to, cc=cc, message=body["message"],
                                       sender_name=getattr(user, "display_name", None) or user.username,
-                                      reply_to=getattr(user, "email", None))
+                                      reply_to=getattr(user, "email", None), files=files)
     mode = delivery_mode()
     target = f"{release['productName']} {release['version']}"
     try:
@@ -639,8 +664,10 @@ def email_release(request, release_id):
         return Response({"detail": "The mail server didn't accept the email. Check the SMTP settings; "
                                    "the server log has the reason."}, status=status.HTTP_502_BAD_GATEWAY)
     record(request, audit.RELEASE_EMAIL, user, target=target,
-           details=f"{mode}: to {', '.join(to)}" + (f"; cc {', '.join(cc)}" if cc else ""))
-    return Response({"delivery": mode, "recipients": to + cc, "attachment": release_email.file_name(release)})
+           details=(f"{mode}: to {', '.join(to)}" + (f"; cc {', '.join(cc)}" if cc else "")
+                    + (f"; files {', '.join(name for name, _, _ in files)}" if files else ""))[:1000])
+    return Response({"delivery": mode, "recipients": to + cc, "attachment": release_email.file_name(release),
+                     "files": [name for name, _, _ in files]})
 
 
 # ---- Products: the header's picker (anyone), added and removed by admins ----
@@ -856,6 +883,20 @@ def ai_chat(request):
     except ai_assistant.AiUnavailable as exc:
         return _ai_failed(exc)
     return Response(result)
+
+
+class AskSerializer(serializers.Serializer):
+    question = serializers.CharField(max_length=500, allow_blank=True)
+
+
+@api_view(["POST"])
+@permission_classes([IsSignedIn])
+@throttle_classes([AssistantThrottle])
+def assistant_ask(request):
+    """The in-app assistant (the robot): answers from this app's data about the X-Product, no AI service (see
+    releases/services/app_assistant.py). Jira answers only for admins and Jira viewers."""
+    body = _valid(AskSerializer, request)
+    return Response(app_assistant.answer(body["question"], product=products.from_request(request), user=request.user))
 
 
 class DraftItemSerializer(serializers.Serializer):

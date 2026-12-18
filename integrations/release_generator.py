@@ -351,10 +351,10 @@ def _jira_issues(keys: list[str], source_field: str | None = None) -> dict[str, 
     return cache.cached("Jira", "release-issues", [source_field, *keys], fetch)
 
 
-def client_issues(product, keys: list[str]) -> tuple[dict, dict, list[str], list[str]]:
+def client_issues(product, keys: list[str], rules: dict | None = None) -> tuple[dict, dict, list[str], list[str]]:
     """Jira's details of the keys, filtered by the client's rules (client_rules.py), if it has any:
-    (issues, rules, the keys kept, warnings)."""
-    rules = client_rules.rules_for(product)
+    (issues, rules, the keys kept, warnings). `rules`: already read (from a worker thread, which mustn't query)."""
+    rules = client_rules.rules_for(product) if rules is None else rules
     active = client_rules.is_active(rules)
     field = None
     warnings = []

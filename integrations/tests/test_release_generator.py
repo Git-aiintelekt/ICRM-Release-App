@@ -154,7 +154,8 @@ class PublishedBranchTests(IntegrationTestCase):
         rows = api._release_branch_counts(client, self.product, self.scope)
         commits.assert_called_once_with(mock.ANY, "icrm-b2b-master", "release/icrm_release_10_9_0_18122025",
                                         "icrm_release_10_8_5_08102025")
-        self.assertEqual(rows, [{"version": "10.9.0",
+        breakdown = ("byStatus", "byType", "byProject", "openIssues")  # checked in test_client_rules
+        self.assertEqual([{k: v for k, v in r.items() if k not in breakdown} for r in rows], [{"version": "10.9.0",
                                  "branches": [{"repository": "icrm-b2b-master",
                                                "branch": "release/icrm_release_10_9_0_18122025"}],
                                  "source": "branch", "commitsCut": False, "bitbucketError": None,

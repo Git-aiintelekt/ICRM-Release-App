@@ -16,7 +16,7 @@ import re
 from django.conf import settings
 
 from . import cache
-from .jira_client import JiraClient
+from .jira_client import JiraClient, jql_list, quote
 from .models import CLIENT_ISSUE, CLIENT_PROJECT, CLIENT_SOURCE, IntegrationScope
 
 PROJECT_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,49}$")
@@ -62,19 +62,55 @@ def needs_source_field(rules: dict) -> bool:
     return bool(rules["sources"])
 
 
-def source_field_id() -> str | None:
-    """The Jira id of the Source Client field (customfield_…), looked up by name once per cache period; None if Jira
-    has no such field."""
+def source_field() -> dict | None:
+    """The Source Client field: {id: customfield_…, type: its schema type ("option" for a dropdown, "string", …)},
+    looked up by name (or id) once per cache period; None if Jira has no such field."""
     name = settings.JIRA_SOURCE_CLIENT_FIELD
     if not name:
         return None
-    if name.startswith("customfield_"):
-        return name
 
     def fetch():
         fields = JiraClient()._call("GET", "/rest/api/3/field") or []
-        return next((f.get("id") for f in fields if (f.get("name") or "").strip().lower() == name.lower()), None)
-    return cache.cached("Jira", "source-client-field", [name], fetch)
+        found = next((f for f in fields if (f.get("name") or "").strip().lower() == name.lower() or f.get("id") == name),
+                     None)
+        return {"id": found.get("id"), "type": (found.get("schema") or {}).get("type")} if found else {}
+    return cache.cached("Jira", "source-client-field-info", [name], fetch) or None
+
+
+def source_field_id() -> str | None:
+    """The Jira id of the Source Client field (customfield_…); None if Jira has no such field."""
+    name = settings.JIRA_SOURCE_CLIENT_FIELD
+    if name and name.startswith("customfield_"):
+        return name
+    field = source_field()
+    return field["id"] if field else None
+
+
+def jql_clause(rules: dict) -> str | None:
+    """The client's rules as one JQL condition, for listing its tickets straight from Jira (no release):
+    (project in (CT) OR cf[10163] in ("TT-Citi") OR key in (CS-1)). None when the client has no rules; a condition
+    matching nothing when none of its rules can be searched (e.g. no Source Client field in Jira)."""
+    if not is_active(rules):
+        return None
+    parts = []
+    projects = sorted(_values(rules, "projects"))
+    if projects:
+        parts.append(f"project in {jql_list(projects)}")
+    sources = sorted({entry["value"].strip() for entry in rules["sources"]})
+    field = source_field() if sources else None
+    if sources and field and str(field.get("id", "")).startswith("customfield_"):
+        cf = f"cf[{field['id'].split('_', 1)[1]}]"
+        if field.get("type") in ("option", "array", "option-with-child"):
+            parts.append(f"{cf} in {jql_list(sources)}")
+        else:
+            parts += [f"{cf} ~ {quote(value)}" for value in sources]
+    keys = sorted(_values(rules, "issues"))
+    if keys:  # JQL naming an issue Jira doesn't know is an error: only the ones it shows
+        known = JiraClient().issue_statuses(keys)
+        keys = [k for k in keys if k in known]
+        if keys:
+            parts.append(f"key in {jql_list(keys)}")
+    return "(" + " OR ".join(parts) + ")" if parts else "key is EMPTY"
 
 
 def field_texts(value) -> list[str]:

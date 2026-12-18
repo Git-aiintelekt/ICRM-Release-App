@@ -24,7 +24,8 @@ for the product you pick, and gives each product and client its own public relea
 8. [Jira and Bitbucket (live data)](#jira-and-bitbucket-live-data)
 9. [Users, roles and sign-in security](#users-roles-and-sign-in-security)
 10. [Email](#email)
-    - [AI: the Release assistant and writing help](#ai-the-release-assistant-and-writing-help)
+    - [The robot assistant](#the-robot-assistant)
+    - [AI: Claude answers and writing help](#ai-claude-answers-and-writing-help)
 11. [Database](#database)
 12. [API](#api)
 13. [Project structure](#project-structure)
@@ -169,7 +170,7 @@ also signs you in to Admin. Admin has release versions (with their product), cha
   beside each picker to add a product, or a client of the selected product (**+ Client** while it has none).
 - **Light theme** for everyone (`data-theme="light"` in `frontend/index.html`); there is no theme menu.
 - **Header**: a slim 48px bar with the logo and the pickers; on the right a **search box** (type, press Enter: Release
-  Notes opens filtered by it, `/?q=…`; hidden below 900px) and, once AI is on, **✦ Ask AI** (opens the assistant).
+  Notes opens filtered by it, `/?q=…`; hidden below 900px) and **✦ Ask** (opens the robot assistant).
 - **Left sidebar**: your account and **Sign out** at the bottom (this device; the API's `auth/logout-all` still ends
   every device's sign-in), and the pages you may open, minus any an admin turned off in **Settings → Menu**. On wide screens, **Collapse** shrinks it to icons (hover an icon for its
   name; remembered per browser). Below 900px it is a drawer opened from the menu button in the header.
@@ -191,10 +192,20 @@ also signs you in to Admin. Admin has release versions (with their product), cha
   the release was published count too; the published release notes don't change. An issue moved to another Jira
   project is found under its old key and counted once. If Bitbucket can't be read, the counts fall back to the Jira IDs
   saved when the release was published, and the page says so. All 0 until a release branch is published.
+  For a **client with Jira rules** (e.g. Citi with project CT) only its own issues from the shared branch are counted,
+  as its release notes were drafted, and the page says so.
 - **Speed:** reading the branches takes several seconds, so the server keeps the last counts and returns them at once
   ("Updated …" says when they were read); once older than `INTEGRATION_CACHE_SECONDS` it reads new ones in the
-  background for the next visit. Only the first visit after the server starts (or after Refresh now) waits.
-  **Reload** waits for newly read counts.
+  background for the next visit. Only the first visit after the server starts (or after a cache clear) waits.
+- **Clear cache & refresh** (Dashboard and Jira Tickets, for everyone who sees them): the server forgets every saved
+  Jira, Bitbucket and GitHub answer and reads them again now, so a ticket closed, reopened or moved in Jira a moment
+  ago shows at once. Otherwise answers are reused for `INTEGRATION_CACHE_SECONDS` (5 minutes). Audited as "cache
+  cleared"; at most `THROTTLE_CACHE_CLEAR` (6 a minute) per user. `POST /api/integrations/cache/clear`.
+- **What the counts are:** only tickets named in commits on the release branch. A ticket open in Jira that no commit
+  on that branch names (e.g. work for a later version) isn't counted, so Jira's own totals are higher; the page says
+  so and links to **Jira Tickets → All Jira tickets**, open ones.
+- **Under the counts**, for the chosen release: its **open tickets** (the first 5 by key: key linked to Jira, summary,
+  status; **View all N open tickets →** opens Jira Tickets filtered to that release and open tickets), and its tickets **by status**, **by issue type** and **by Jira project**, as bars.
 - **Published release branches**: with more than one published, a table compares them.
 - Whether Jira, Bitbucket and GitHub answer is on **Settings → Integrations**.
 
@@ -231,13 +242,16 @@ also signs you in to Admin. Admin has release versions (with their product), cha
     typed addresses aren't saved). **Saved messages** are shared by every product: the **+** beside Message opens them in a
     popup, a grid of 10 per page (search, sort by Name or Message, « ‹ › » pages; click a row or **Use** to fill the
     message, **+ New message**, **Save the typed one**, **Edit**, **Delete**). With AI on, **✦ Write with AI** drafts
-    the message. Tables
+    the message. **📎 Attach files** adds up to 5 files (15 MB together; pdf, Word, Excel, CSV,
+    PowerPoint, txt, images, zip) after the notes; they are sent, not stored, and their names are in the audit log. Tables
     `release_email_contact` and `release_email_template`; changes are audited as `PRODUCT_CHANGE`.
 
 ### Jira Tickets
 
-Live tickets from the configured Jira projects, always for one **published release**: only the Jira issues found in
-its release branch's commits. Filter by type, status, created dates and search. Tiles show the projects and whether
+Live tickets from the configured Jira projects, for one **published release** (the Jira issues of its release notes),
+or **All Jira tickets (any release)**: every ticket in those projects, committed anywhere or not (`?release=all`). For
+a client, "all" means the tickets its Jira rules match (projects, Source Client values, single issues, as one JQL
+condition). Filter by type, status, created dates and search. Tiles show the projects and whether
 Jira is connected. Admins have a link to add or remove Jira projects.
 
 ### Repositories
@@ -281,7 +295,7 @@ deletes, emails, access changes, integration and product changes. Filter, load m
 | **Audit log** | As the Audit Logs page. |
 | **Products** | Add products; per product: its **Shared (all clients)** repositories, its clients (add, remove) and each client's repositories; each one's **public link** with **Copy** and **New link**. See [Products and clients](#products-and-clients). |
 | **Integrations** | **Refresh and test connections** (clears the cache), integration health, the **Jira and Bitbucket connection** (URL, emails, workspace, tokens and the Anthropic key; saved encrypted. A saved key shows as `••••••••` plus its last 4 characters, with **Edit**, **Remove** (keys saved in the app) and an **eye** that shows it in full for 30 seconds after you re-enter your own password; viewing, and a wrong password, are audited, and attempts count with the sign-in limit), **What the screens show** (the selected product's repositories, branches per repository, Jira projects, Jira fix versions) and the settings that stay in `.env`. |
-| **Menu** | Turn left-menu pages on or off for everyone (Dashboard, Jira Tickets, Repositories, Commits & Pull Requests, Audit Logs, Import / Export). A page that is off is gone from the menu and closed by its address too; admins then start on Release Notes. Release Notes and Settings always stay on. Stored as `MENU_HIDDEN` rows in `integration_scope`, audited as `INTEGRATION_SCOPE`. |
+| **Menu** | Turn left-menu pages on or off for everyone (Dashboard, Jira Tickets, Repositories, Commits & Pull Requests, Audit Logs, Import / Export) and the **Robot assistant**. A page that is off is gone from the menu and closed by its address too; admins then start on Release Notes. Release Notes and Settings always stay on. Stored as `MENU_HIDDEN` rows in `integration_scope`, audited as `INTEGRATION_SCOPE`. |
 
 ---
 
@@ -580,7 +594,41 @@ refused from IPs on Spamhaus lists; from a fixed server IP, add it to the domain
 
 ---
 
-## AI: the Release assistant and writing help
+## The robot assistant
+
+A small robot (an original SVG drawing, animated with CSS only) walks along the bottom of every signed-in page. Hover
+it to stop it ("Ask me about iCRM – Citi!"); click it, or **✦ Ask** in the header, to open the chat. It stands still in
+the corner while the chat is open, on phones, and for people whose computer asks for less motion. Its light and eyes
+show its mood: thinking while it looks, a hop when it answers, red on an error.
+
+- **Hide it just for me:** **Hide robot** in the chat's title bar puts it away in this browser; the chat still opens
+  from **✦ Ask** in the header, where **Show robot** brings it back.
+- **Off for everyone:** an admin turns it off in **Settings → Menu → Robot assistant** (a `MENU_HIDDEN` row with the
+  value `robot`): no robot, no chat, no **✦ Ask** button, until switched back on there.
+
+**No AI service, no key, nothing leaves the server**: it answers a fixed set of questions from this app's own data
+(`releases/services/app_assistant.py`, endpoint `POST /api/assistant/ask`), always about the product or client
+selected in the header:
+
+| Ask (or click a suggestion) | Answer |
+|---|---|
+| `CT-532`, "status of CS-6809" | Live Jira status, type and summary, and which versions' notes have it (or that no commit on a published release branch names it) |
+| "What's new?", "what's new in 10.9.0", "latest" | Changes by category, highlights or the new features, link to the version |
+| "Open tickets", "bugs in 10.9.0" | The Dashboard's counts for that release branch, the first 5 open tickets, links to Jira Tickets |
+| "Security fixes", "new features", "improvements" (in a version) | The list, with Jira keys |
+| "Compare 10.8.5 and 10.9.0" | Changes of each, and their Jira counts |
+| "Versions" | Every version, date and number of changes |
+| "find export" (any other words) | Changes whose title or description has all the words |
+| "help", or anything else | What it can answer: it doesn't chat about anything outside this app |
+
+- **Permissions as on the pages:** Jira answers and Jira keys only for admins and Jira viewers; a client sees only its
+  own notes and, through the Dashboard counts, only the tickets its Jira rules keep.
+- Answers have links (Release Notes, Jira Tickets filtered) and suggestions for the next question. The chat stays in
+  the browser and starts over for another product. Questions aren't stored. `THROTTLE_ASSISTANT` (default 30 a minute)
+  limits each user.
+- **With Claude set up** (below), a question it doesn't recognise goes to Claude instead, marked "Answered by AI".
+
+## AI: Claude answers and writing help
 
 Release Manager uses **Claude** (Anthropic API, Python SDK `anthropic`; code in `releases/services/ai_assistant.py`).
 Nothing AI shows until an admin enters an **Anthropic API key** in **Settings → Integrations** (saved encrypted, like
@@ -588,11 +636,11 @@ the Jira token) or sets `ANTHROPIC_API_KEY` in `.env`; then reload the page.
 
 | Feature | Where | Who |
 |---|---|---|
-| **Release assistant** | The **✦ Ask AI** button at the bottom right of every signed-in page | Everyone signed in |
+| **Free questions in the robot's chat** | Questions the robot doesn't recognise | Everyone signed in |
 | **Write summary & highlights** | Edit release, and the review of an upload or draft (beside Summary) | Admins |
 | **Write with AI** (email message) | Email / download, beside Message | Admins |
 
-- The **assistant** answers questions about the **selected product's or client's** release notes ("What's new in
+- **Claude in the chat** answers questions about the **selected product's or client's** release notes ("What's new in
   10.9.0?", "Which version fixed exports?", "Summarise the last 3 releases for Citi"). Those notes are sent as context
   (cached by the API between questions), so it answers only from what the user can already see, names versions and
   Jira keys, and says when the notes don't cover something. Above about 600,000 characters the oldest versions are left
@@ -744,6 +792,8 @@ send **`X-Product: <id>`** (the header's product or client; none = the first pro
 | `BITBUCKET_REPOSITORIES` | `icrm-base-framework-master,icrm-b2b-master` | Starting repositories, Bitbucket slugs or GitHub `owner/name` (more can be added in the app) |
 | `ANTHROPIC_API_KEY` | - | Claude, for the AI features (or enter it in the app); without it they're hidden |
 | `AI_MODEL`, `THROTTLE_AI` | `claude-opus-5-5`, `60/hour` | The Claude model, and AI requests per user |
+| `THROTTLE_ASSISTANT` | `30/min` | Robot assistant questions per user (no AI) |
+| `THROTTLE_CACHE_CLEAR` | `6/min` | **Clear cache & refresh** clicks per user |
 | `AI_USE_LOCAL_SIGN_IN` | `false` | Local development only: `true` uses the SDK's own sign-in (`ant auth login`) when no key is set |
 | `GITHUB_TOKEN`, `GITHUB_API_URL` | -, `https://api.github.com` | GitHub connection (or enter the token in the app); the URL only for GitHub Enterprise Server |
 | `INTEGRATION_TIMEOUT_SECONDS`, `INTEGRATION_CACHE_SECONDS` | 15, 300 | Jira / Bitbucket request timeout and cache |
@@ -807,7 +857,8 @@ and pull request once the project is in a Bitbucket repository.
 | Public link says the notes aren't available | `PUBLIC_RELEASE_NOTES=true` and restart; or the link was replaced with **New link**: copy the current one |
 | A migration fails with "Unknown table 'check_constraints'" | MySQL 5.5 can't run that automatic change: write it as plain SQL (see [Database](#database)) |
 | Port 8000 in use | `runserver 8001` |
-| No **✦ Ask AI** button | Enter the Anthropic API key in Settings → Integrations (or `ANTHROPIC_API_KEY` in `.env` and restart), then reload the page |
+| No robot, no **✦ Ask** button | An admin turned it off: Settings → Menu → Robot assistant |
+| No **Write with AI** buttons | Enter the Anthropic API key in Settings → Integrations (or `ANTHROPIC_API_KEY` in `.env` and restart), then reload the page |
 | AI says the key is wrong, or "too many requests" | Check the key at platform.claude.com; the per-user limit is `THROTTLE_AI` (60/hour) |
 | A Jira issue in a GitHub draft that isn't part of it | Its key is on a commit's first line; for GitHub only first-line keys count |
 | `ModuleNotFoundError: anthropic` | `.venv\Scripts\pip install -r requirements.txt`, then restart |
@@ -822,4 +873,6 @@ that app's database (`react_database`) as it is, and keeps its password and toke
 migration (2026-09-30) against the real data: every admin page loads, 41/41 API checks, 16/16 browser checks.
 Products, clients and per-client public links were added on 2026-10-23. On 2026-12-18: turning menu pages off, client
 Jira rules (whole projects, Source Client values, single issues), clients using their product's repositories, the branch
-picker, saved email addresses and messages, the AI assistant and writing help (Claude), and pages loaded on demand.
+picker, saved email addresses and messages, the AI assistant and writing help (Claude), and pages loaded on demand;
+then email attachments, client-only Dashboard counts and panels, Clear cache & refresh, **All Jira tickets**, and the
+robot assistant (answers from the app's data without AI).

@@ -140,7 +140,9 @@ REST_FRAMEWORK = {
         "register": env("THROTTLE_REGISTER", "5/hour"),
         "password_reset": env("THROTTLE_PASSWORD_RESET", "5/hour"),
         "public_read": env("THROTTLE_PUBLIC", "60/min"),
+        "assistant": env("THROTTLE_ASSISTANT", "30/min"),  # per user: the in-app assistant (robot), no AI
         "ai": env("THROTTLE_AI", "60/hour"),  # per signed-in user: AI answers cost money
+        "cache_clear": env("THROTTLE_CACHE_CLEAR", "6/min"),  # per user: each clear makes the next pages ask Jira again
     },
     # 0 = use the connection's address and ignore X-Forwarded-For (which a client can fake). Behind one
     # proxy (IIS / nginx) set NUM_PROXIES=1 so the real client address is used.

@@ -645,6 +645,12 @@ function AddressBook({ kind, who, saved, onKind, onSaved, onClose }) {
 
 const MESSAGES_PER_PAGE = 10;
 
+// Extra files on a release notes email; the server checks the same (releases/api.py EMAIL_FILE_TYPES).
+const EMAIL_FILE_TYPES = ['pdf', 'doc', 'docx', 'xls', 'xlsx', 'csv', 'ppt', 'pptx', 'txt', 'png', 'jpg', 'jpeg', 'gif', 'zip'];
+const MAX_EMAIL_FILES = 5;
+const MAX_EMAIL_MB = 15;
+const formatSize = (bytes) => (bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`);
+
 // Saved messages (shared by every product): a grid of 10 per page; search, sort, click a row to use it, add, edit or
 // delete them.
 function MessageBook({ templates, current, onUse, onSaved, onClose }) {
@@ -825,6 +831,7 @@ export function ReleaseEmailPanel({ release, onClose }) {
   const [to, setTo] = useState([]);
   const [cc, setCc] = useState([]);
   const [message, setMessage] = useState('');
+  const [files, setFiles] = useState([]); // extra attachments
   const [saved, setSaved] = useState({ to: [], cc: [], templates: [] });
   const [book, setBook] = useState(null); // 'to' | 'cc' while the address book is open
   const [messages, setMessages] = useState(false); // the saved-messages popup is open
@@ -857,6 +864,23 @@ export function ReleaseEmailPanel({ release, onClose }) {
     }
   };
 
+  const addFiles = (event) => {
+    const picked = [...event.target.files];
+    event.target.value = '';
+    const all = [...files, ...picked.filter((f) => !files.some((g) => g.name === f.name && g.size === f.size))];
+    const wrong = all.find((f) => !EMAIL_FILE_TYPES.includes(f.name.split('.').pop().toLowerCase()));
+    if (wrong) {
+      setError(`${wrong.name}: this kind of file can't be attached. Allowed: ${EMAIL_FILE_TYPES.join(', ')}.`);
+    } else if (all.length > MAX_EMAIL_FILES) {
+      setError(`Attach at most ${MAX_EMAIL_FILES} files.`);
+    } else if (all.reduce((n, f) => n + f.size, 0) > MAX_EMAIL_MB * 1024 * 1024) {
+      setError(`The attachments are larger than ${MAX_EMAIL_MB} MB together.`);
+    } else {
+      setError(null);
+      setFiles(all);
+    }
+  };
+
   const send = async (event) => {
     event.preventDefault();
     setResult(null);
@@ -864,8 +888,11 @@ export function ReleaseEmailPanel({ release, onClose }) {
       setError('Choose or type at least one To address.');
       return;
     }
-    const sent = await run(() => edit.emailReleaseNotes(release.id, { to, cc: cc.filter((a) => !to.includes(a)), message }));
-    if (sent) setResult(sent);
+    const sent = await run(() => edit.emailReleaseNotes(release.id, { to, cc: cc.filter((a) => !to.includes(a)), message, files }));
+    if (sent) {
+      setResult(sent);
+      setFiles([]);
+    }
   };
 
   const pickMessage = (t) => {
@@ -876,8 +903,8 @@ export function ReleaseEmailPanel({ release, onClose }) {
   return (
     <form className="edit-panel email-form" onSubmit={send}>
       <p className="field-hint">
-        The notes for version {release.version} are attached as an HTML file, with a plain-text copy in the email
-        and a link to this page for screenshots.
+        The notes for version {release.version} of {who} are attached as an HTML file, with a plain-text copy in the
+        email and a link to this page for screenshots. The saved To / Cc addresses are {who}&apos;s only.
       </p>
       <AddressPicker id="email-to" label="To" saved={saved.to} value={to} onChange={setTo} onAddSaved={() => setBook('to')} required disabled={busy} />
       <AddressPicker id="email-cc" label="Cc (optional)" saved={saved.cc} value={cc} onChange={setCc} onAddSaved={() => setBook('cc')} disabled={busy} />
@@ -896,6 +923,40 @@ export function ReleaseEmailPanel({ release, onClose }) {
         </div>
         <textarea id="email-message" className="input" rows={4} value={message} onChange={(event) => setMessage(event.target.value)} maxLength={2000} />
       </div>
+      <div className="field email-files">
+        <div className="address-label">
+          <span>Attachments (optional)</span>
+          <label className={`ai-button attach-button${busy || files.length >= MAX_EMAIL_FILES ? ' is-disabled' : ''}`}>
+            <span aria-hidden="true">📎</span> Attach files
+            <input
+              type="file"
+              multiple
+              accept={EMAIL_FILE_TYPES.map((t) => `.${t}`).join(',')}
+              onChange={addFiles}
+              disabled={busy || files.length >= MAX_EMAIL_FILES}
+              hidden
+            />
+          </label>
+          <span className="cell-sub">
+            Up to {MAX_EMAIL_FILES} files, {MAX_EMAIL_MB} MB together; sent with the release notes.
+          </span>
+        </div>
+        {files.length > 0 && (
+          <ul className="attach-list">
+            {files.map((f) => (
+              <li key={`${f.name}-${f.size}`}>
+                <span className="attach-name" title={f.name}>
+                  {f.name}
+                </span>
+                <span className="cell-sub">{formatSize(f.size)}</span>
+                <button type="button" className="chip-remove" onClick={() => setFiles(files.filter((g) => g !== f))} disabled={busy} aria-label={`Remove ${f.name}`}>
+                  ×
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
       {error && (
         <p className="form-error" role="alert">
           {error}
@@ -903,7 +964,8 @@ export function ReleaseEmailPanel({ release, onClose }) {
       )}
       {result && (
         <p className="form-success" role="status">
-          {DELIVERY_NOTES[result.delivery] ?? 'Sent'} to {result.recipients.join(', ')}, with {result.attachment} attached.
+          {DELIVERY_NOTES[result.delivery] ?? 'Sent'} to {result.recipients.join(', ')}, with{' '}
+          {[result.attachment, ...(result.files ?? [])].join(', ')} attached.
         </p>
       )}
       <div className="edit-actions">

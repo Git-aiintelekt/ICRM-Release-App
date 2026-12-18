@@ -55,6 +55,7 @@ api = [
     path("admin/releases/<int:release_id>/email", releases_api.email_release),
     path("admin/email-settings", releases_api.email_settings),
     path("ai/chat", releases_api.ai_chat),
+    path("assistant/ask", releases_api.assistant_ask),
     path("admin/ai/release-summary", releases_api.ai_release_summary),
     path("admin/ai/email-message", releases_api.ai_email_message),
     path("admin/email-contacts", releases_api.email_contact_add),
@@ -70,6 +71,7 @@ api = [
     # Live Jira Cloud / Bitbucket Cloud data (integrations/api.py).
     path("integrations/status", integrations_api.status),
     path("integrations/refresh", integrations_api.refresh),
+    path("integrations/cache/clear", integrations_api.clear_cache),
     path("integrations/credentials", integrations_api.credentials_settings),
     path("integrations/credentials/reveal", integrations_api.credential_reveal),
     path("integrations/release-notes/versions", integrations_api.release_versions),

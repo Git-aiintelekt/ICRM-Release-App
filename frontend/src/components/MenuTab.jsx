@@ -6,6 +6,9 @@ import { NAV_ITEMS } from '../lib/navigation';
 import { addScope, getIntegrationStatus, removeScope } from '../services/integrationsService';
 
 const WHO = { canViewJira: 'Admins and Jira viewers', isAdmin: 'Admins' };
+// Not a page: the robot assistant on every page (the server's integrations.models.ROBOT_MENU).
+const ROBOT = { to: 'robot', label: 'Robot assistant', note: 'Walks along the bottom of every page', show: () => true, canHide: true };
+const ROWS = [...NAV_ITEMS, ROBOT];
 
 // Who sees a page while it's on (the same rule the sidebar uses).
 function audience(item) {
@@ -47,7 +50,8 @@ function MenuTab() {
           <>
             <p className="settings-hint">
               Turn off the pages you don&apos;t need. A page that is off disappears from everyone&apos;s left menu and can&apos;t
-              be opened by its address either. Release Notes and Settings always stay on.
+              be opened by its address either. Release Notes and Settings always stay on. The robot assistant can be turned off
+              here too.
             </p>
             {error && (
               <p className="form-error" role="alert">
@@ -64,7 +68,7 @@ function MenuTab() {
                   </tr>
                 </thead>
                 <tbody>
-                  {NAV_ITEMS.map((item) => {
+                  {ROWS.map((item) => {
                     const entry = hidden.find((e) => e.value === item.to);
                     const on = !entry;
                     return (
@@ -72,6 +76,7 @@ function MenuTab() {
                         <td>
                           <strong>{item.label}</strong>
                           {!item.canHide && <span className="cell-sub">Always on</span>}
+                          {item.note && <span className="cell-sub">{item.note}</span>}
                         </td>
                         <td>{audience(item)}</td>
                         <td>

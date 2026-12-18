@@ -78,7 +78,7 @@ class CredentialsApiTests(IntegrationTestCase):
         self.saved_credentials["JIRA_API_TOKEN"] = "app-token-789"
         fields = {f["name"]: f for f in self.call(api.credentials_settings, ADMIN).data["fields"]}
         self.assertEqual(fields["JIRA_API_TOKEN"], {"name": "JIRA_API_TOKEN", "label": "Jira API token", "secret": True,
-                                                    "source": "app", "value": None})
+                                                    "source": "app", "value": None, "masked": "••••••••"})
         self.assertEqual(fields["JIRA_BASE_URL"]["value"], "https://jira.test")
         text = str(fields)
         for secret in SECRETS + ("app-token-789",):
@@ -99,3 +99,25 @@ class CredentialsApiTests(IntegrationTestCase):
         self.assertEqual(response.status_code, 400)
         self.assertEqual(set(response.data["errors"]), {"jiraBaseUrl", "jiraEmail", "bitbucketWorkspace", "jiraApiToken"})
         self.save.assert_not_called()
+
+
+
+class RevealCredentialTests(IntegrationTestCase):
+    def reveal(self, body, user):
+        return self.call(api.credential_reveal, user, method="post", data=body)
+
+    def test_needs_the_admins_own_password(self):
+        self.saved_credentials["GITHUB_TOKEN"] = "ghp_secret_value_1234567890"
+        admin = FakeUser(admin=True)
+        admin.check_password = lambda password: password == "right"
+        response = self.reveal({"name": "GITHUB_TOKEN", "password": "wrong"}, admin)
+        self.assertEqual(response.status_code, 403)
+        self.assertNotIn("ghp_", str(response.data))
+        response = self.reveal({"name": "GITHUB_TOKEN", "password": "right"}, admin)
+        self.assertEqual(response.data, {"value": "ghp_secret_value_1234567890"})
+
+    def test_only_secrets_and_only_admins(self):
+        admin = FakeUser(admin=True)
+        admin.check_password = lambda password: True
+        self.assertEqual(self.reveal({"name": "JIRA_EMAIL", "password": "x"}, admin).status_code, 400)
+        self.assertEqual(self.reveal({"name": "GITHUB_TOKEN", "password": "x"}, VIEWER).status_code, 403)

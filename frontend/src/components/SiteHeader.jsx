@@ -1,8 +1,45 @@
+import { useState } from 'react';
 import { useAuth } from '../context/AuthContext';
-import { Link } from '../lib/router';
+import { Link, navigate } from '../lib/router';
 import ProductPicker from './ProductPicker';
 
 const LOGO_URL = `${import.meta.env.BASE_URL}favicon.ico`;
+export const OPEN_ASSISTANT_EVENT = 'assistant:open';
+
+// Right side of the header: search the selected product's release notes from any page, and open the AI assistant.
+function HeaderTools({ aiEnabled }) {
+  const [text, setText] = useState('');
+  const search = (event) => {
+    event.preventDefault();
+    const q = text.trim();
+    navigate(q ? `/?q=${encodeURIComponent(q)}` : '/');
+  };
+  return (
+    <div className="header-tools">
+      <form className="header-search" role="search" onSubmit={search}>
+        <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+          <circle cx="11" cy="11" r="7" />
+          <path d="M20 20l-3.5-3.5" />
+        </svg>
+        <input
+          type="search"
+          value={text}
+          onChange={(event) => setText(event.target.value)}
+          placeholder="Search release notes or Jira ID…"
+          aria-label="Search release notes"
+          name="release-search"
+          autoComplete="off"
+          spellCheck={false}
+        />
+      </form>
+      {aiEnabled && (
+        <button type="button" className="header-ai" onClick={() => window.dispatchEvent(new Event(OPEN_ASSISTANT_EVENT))}>
+          <span aria-hidden="true">✦</span> Ask AI
+        </button>
+      )}
+    </div>
+  );
+}
 
 // The page links live in the left sidebar (AppSidebar); on narrow screens the menu button opens it.
 // The public release notes page shows only the brand: no navigation, no sign-in.
@@ -51,6 +88,7 @@ function SiteHeader({ pathname, publicPage, menuOpen, onToggleMenu }) {
         {user && !user.mustChangePassword && <ProductPicker canAdd={user.isAdmin} />}
 
         <div className="site-header-spacer" />
+        {user && !user.mustChangePassword && <HeaderTools aiEnabled={Boolean(user.aiEnabled)} />}
 
         <div className="site-account">
           {/* Signed in: the account name and the sign-out buttons are at the bottom of the left navigation. */}

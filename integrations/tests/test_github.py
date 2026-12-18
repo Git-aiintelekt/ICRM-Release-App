@@ -94,6 +94,31 @@ class GitHubTests(IntegrationTestCase):
              "previousBranch": "release/icrm_release_10_8_5_08102025"}])
         self.assertEqual((keys, count, cut), (["CT-367"], 1, []))
 
+    def test_commits_without_jira_keys_become_changes(self):
+        http = github_and_jira()
+        http.on("GET", REPO + r"/compare/.+", {"total_commits": 6, "commits": [
+            gh_commit("1" * 40, "feat(export): orders to Excel\n\nAdds an Export button.\n\nCo-Authored-By: X <x@y>"),
+            gh_commit("2" * 40, "Fix login timeout on slow networks"),
+            gh_commit("3" * 40, "Merge pull request #6 from org/branch"),
+            gh_commit("4" * 40, "chore: bump packages"),
+            gh_commit("5" * 40, "CT-367 survey"),
+            gh_commit("6" * 40, "fix login timeout on slow networks"),
+            gh_commit("7" * 40, "Jira list by branch\n\nDates pulled in tickets such as CT-999.")]})
+        self.serve(http)
+        changes = release_generator.commit_changes(repos.Client(), [
+            {"repository": NAME, "branch": "release/icrm_release_10_9_0_18122025",
+             "previousBranch": "release/icrm_release_10_8_5_08102025"}])
+        self.assertEqual([(c["category"], c["title"], c["description"]) for c in changes], [
+            ("IMPROVEMENT", "Jira list by branch", "Dates pulled in tickets such as CT-999."),
+            ("BUG_FIX", "Fix login timeout on slow networks", None),
+            ("NEW_FEATURE", "Orders to Excel", "Adds an Export button.")])
+        keys, _, _ = release_generator.commit_keys(repos.Client(), [
+            {"repository": NAME, "branch": "release/icrm_release_10_9_0_18122025",
+             "previousBranch": "release/icrm_release_10_8_5_08102025"}])
+        self.assertEqual(keys, ["CT-367"])  # CT-999 is only mentioned in a description
+        self.assertEqual(release_generator.commit_changes(repos.Client(), [
+            {"repository": "icrm-b2b-master", "branch": "x", "previousBranch": None}]), [])
+
     def test_pull_request_states(self):
         http = github_and_jira()
         http.on("GET", REPO + "/pulls", lambda call: [

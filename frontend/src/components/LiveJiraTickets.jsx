@@ -102,7 +102,7 @@ function LiveJiraTickets({ search }) {
           <span>Search</span>
           <input
             className="input"
-            type="search"
+            type="search" autoComplete="off"
             placeholder="Key (CS-123) or text"
             value={filters.q}
             maxLength={200}

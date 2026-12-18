@@ -71,7 +71,7 @@ function IntegrationsTab() {
 
           <h3 className="integration-subhead">Jira, Bitbucket and GitHub connection</h3>
           <p className="settings-hint">
-            Saved on the server, encrypted. A saved token is never shown again. Anything left empty here uses the
+            Saved on the server, encrypted. A saved key shows masked: the eye shows it after you enter your password. Anything left empty here uses the
             value from the server&apos;s <code>.env</code>, if there is one.
           </p>
           <ConnectionSettings onChange={status.reload} />

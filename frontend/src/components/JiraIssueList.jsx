@@ -18,7 +18,7 @@ function JiraIssueList({ issues, selectedId, onSelect }) {
   return (
     <nav className="jira-list" aria-label="Jira issues">
       <input
-        type="search"
+        type="search" autoComplete="off"
         className="jira-search"
         placeholder="Search by ID or description..."
         value={query}

@@ -21,12 +21,13 @@ from datetime import date, datetime
 
 from django.conf import settings
 from rest_framework import serializers
-from rest_framework.decorators import api_view, permission_classes
+from django.views.decorators.cache import never_cache
+from rest_framework.decorators import api_view, permission_classes, throttle_classes
 from rest_framework.response import Response
 
 from audit import models as audit
 from audit.service import record
-from config.api import IsAdmin
+from config.api import IsAdmin, LoginThrottle
 from jira.api import JiraAccess
 from releases import products
 from releases.models import Product, ProductRepository, ReleaseItem, ReleaseVersion
@@ -143,6 +144,7 @@ def refresh(request):
             continue
         try:
             checks[name] = {"ok": True, **client().check()}
+            cache.mark_ok(module.SERVICE)  # a check that skips the cache (GitHub's) still counts as a success
             outcomes.append(f"{name}: ok")
         except IntegrationError as exc:
             cache.mark_error(module.SERVICE, exc)
@@ -584,10 +586,19 @@ CREDENTIAL_RULES = {
 }
 
 
+def masked(value: str) -> str | None:
+    """A saved token as the screen shows it: dots, plus its last 4 characters when it is long enough that they give
+    nothing away (to tell two keys apart). Never the token itself."""
+    if not value:
+        return None
+    return "••••••••" + (value[-4:] if len(value) >= 20 else "")
+
+
 def credentials_json() -> list[dict]:
-    """Each setting, where its value comes from, and the value itself except for secrets."""
+    """Each setting, where its value comes from, and the value itself; a secret only masked."""
     return [{"name": name, "label": label, "secret": secret, "source": credentials.source(name),
-             "value": None if secret else (credentials.get(name) or None)}
+             "value": None if secret else (credentials.get(name) or None),
+             "masked": masked(credentials.get(name)) if secret else None}
             for name, label, secret in credentials.FIELDS]
 
 
@@ -627,6 +638,33 @@ def credentials_settings(request):
         record(request, audit.INTEGRATION_SETTINGS, request.user, target="integrations",
                details="changed " + ", ".join(changed))
     return Response({"fields": credentials_json(), "status": status_json(products.from_request(request))})
+
+
+class RevealSerializer(serializers.Serializer):
+    name = serializers.ChoiceField(choices=sorted(credentials.SECRETS))
+    password = serializers.CharField(max_length=4096, trim_whitespace=False)
+
+
+@never_cache
+@api_view(["POST"])
+@permission_classes([IsAdmin])
+@throttle_classes([LoginThrottle])
+def credential_reveal(request):
+    """One saved key in full, for an admin who re-enters their own password (the eye button). Audited both ways;
+    counted with the sign-in attempts, so it can't be used to guess the password."""
+    s = RevealSerializer(data=request.data)
+    s.is_valid(raise_exception=True)
+    name = s.validated_data["name"]
+    if not request.user.check_password(s.validated_data["password"]):
+        record(request, audit.INTEGRATION_SETTINGS, request.user, target="integrations",
+               details=f"wrong password to view {name}")
+        return Response({"detail": "That password is wrong."}, status=403)
+    value = credentials.get(name)
+    if not value:
+        return Response({"detail": "Nothing is saved for this key."}, status=404)
+    # The name only: the value stays out of the audit log.
+    record(request, audit.INTEGRATION_SETTINGS, request.user, target="integrations", details=f"viewed {name}")
+    return Response({"value": value})
 
 
 # ---- release notes drafted from Bitbucket release branches ----

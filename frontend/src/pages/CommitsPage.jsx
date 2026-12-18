@@ -265,7 +265,7 @@ function CommitsPage({ search = '' }) {
                     <span>Branch (empty = all branches)</span>
                     <input
                       className="input"
-                      type="search"
+                      type="search" autoComplete="off"
                       placeholder="e.g. icrm_release_10_9_0"
                       value={branchInput}
                       maxLength={200}

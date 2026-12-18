@@ -60,6 +60,11 @@ function AssistantChat() {
   useEffect(() => {
     if (open) inputRef.current?.focus();
   }, [open]);
+  useEffect(() => {
+    const show = () => setOpen(true);  // the header's Ask AI button
+    window.addEventListener('assistant:open', show);
+    return () => window.removeEventListener('assistant:open', show);
+  }, []);
 
   const ask = async (text) => {
     const q = text.trim();

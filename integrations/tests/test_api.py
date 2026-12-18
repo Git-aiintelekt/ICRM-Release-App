@@ -201,8 +201,18 @@ class ScopeAdminTests(IntegrationTestCase):
         self.assertEqual(self.rows.objects.create.call_args.kwargs, {"kind": "REPOSITORY", "value": "new-repo", "added_by": ADMIN})
         self.assertEqual(self.add(ADMIN, kind="REPOSITORY", value="gone").status_code, 400)
         self.assertEqual(self.add(ADMIN, kind="REPOSITORY", value="icrm-base-framework-master").status_code, 400)  # listed
-        self.assertEqual(self.add(ADMIN, kind="REPOSITORY", value="a/b").status_code, 400)
+        self.assertEqual(self.add(ADMIN, kind="REPOSITORY", value="a b").status_code, 400)
+        self.assertEqual(self.add(ADMIN, kind="REPOSITORY", value="acme/x/y").status_code, 400)
         self.rows.objects.create.assert_called_once()
+
+    def test_only_optional_menus_can_be_turned_off(self):
+        response = self.add(ADMIN, kind="MENU_HIDDEN", value="/jira")
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(self.rows.objects.create.call_args.kwargs["value"], "/jira")
+        self.assertEqual(self.audit.call_args.args[1], audit.INTEGRATION_SCOPE)
+        for path in ("/", "/settings", "/nope"):  # the home page and Settings always stay
+            self.assertEqual(self.add(ADMIN, kind="MENU_HIDDEN", value=path).status_code, 400, path)
+        self.assertEqual(self.add(VIEWER, kind="MENU_HIDDEN", value="/jira").status_code, 403)
 
     def test_a_version_start_date_replaces_the_old_one(self):
         self.assertEqual(self.add(ADMIN, kind="VERSION_START", repository="10.9", value="2025-11-03").status_code, 201)

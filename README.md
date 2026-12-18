@@ -10,7 +10,7 @@ for the product you pick, and gives each product and client its own public relea
 | Backend | Django 6.1, Django REST Framework (Python 3.14) |
 | Frontend | React 19, built with Vite, served by Django |
 | Database | MySQL 5.5 through a small compatibility backend (`config/db_backends/mysql55`) |
-| Integrations | Jira Cloud (REST v3) and Bitbucket Cloud (API 2.0), read through the server |
+| Integrations | Jira Cloud (REST v3), Bitbucket Cloud (API 2.0) and GitHub (REST + GraphQL), read through the server |
 
 ## Contents
 
@@ -24,6 +24,7 @@ for the product you pick, and gives each product and client its own public relea
 8. [Jira and Bitbucket (live data)](#jira-and-bitbucket-live-data)
 9. [Users, roles and sign-in security](#users-roles-and-sign-in-security)
 10. [Email](#email)
+    - [AI: the Release assistant and writing help](#ai-the-release-assistant-and-writing-help)
 11. [Database](#database)
 12. [API](#api)
 13. [Project structure](#project-structure)
@@ -44,7 +45,7 @@ for the product you pick, and gives each product and client its own public relea
 | **Version** | One release of a product or client, e.g. 10.9.0: released or **Coming soon**, with a date, summary, highlights, known issues, upgrade notes and a screenshot gallery. A version number is unique per product or client, so Client A and Client B can each have 3.2.0. |
 | **Change** | One item in a version: a category (New feature, Improvement, Bug fix, Security), a title, a description, an optional Jira ID and screenshots or videos. |
 | **Latest** | The released version with the highest number, per product or client (10.10.0 > 10.9.0), set automatically after every publish, edit and delete (`releases/services/latest.py`). |
-| **Release branch** | A Bitbucket branch named `release/icrm_release_<version>_<date>`, e.g. `release/icrm_release_10_9_0_18122025` is 10.9.0, started 18 Dec 2025. Used to draft release notes and count a release's Jira tickets. |
+| **Release branch** | A Bitbucket or GitHub branch named `release/icrm_release_<version>_<date>`, e.g. `release/icrm_release_10_9_0_18122025` is 10.9.0, started 18 Dec 2025. Used to draft release notes and count a release's Jira tickets. |
 | **Roles** | `FULLADMIN` (admin, the release manager): everything. `JIRA_VIEWER`: release notes plus the Jira and Bitbucket pages. Everyone else who signs in: release notes only. |
 
 ---
@@ -100,13 +101,14 @@ cd ICRM-Release-App
    - creates the database named in `DB_NAME` if it doesn't exist,
    - creates or updates every table (`migrate`; on an existing database it adds only what is missing),
    - creates the products **iCRM, IUC and Sales Audit** (migration `releases/0002`),
-   - creates the default admin **`releasemanager` / `releasemanager`** when there are no users yet,
+   - creates the default admin **`admin@aiintelekt.com` / `admin`** (the email is `DEFAULT_ADMIN_EMAIL`) when there are no
+     users yet, and renames an older database's `releasemanager` account to it (keeping its password),
    - marks the Latest version of every product.
 
    On a server started with waitress instead of `runserver`, run `.venv\Scripts\python manage.py setup` once after
    each deployment.
-5. **Sign in and connect Jira and Bitbucket.** Open http://localhost:8000 and sign in as `releasemanager` /
-   `releasemanager`. The app asks for a new password (at least 8 characters) before anything else works. Unless `.env`
+5. **Sign in and connect Jira and Bitbucket.** Open http://localhost:8000 and sign in as
+   `admin@aiintelekt.com` / `admin`. The app asks for a new password (at least 8 characters) before anything else works. Unless `.env`
    already has them, open **Settings / Integrations → Integrations → Jira and Bitbucket connection**, enter the Jira
    site URL, email and API token and the Bitbucket workspace, email and API token, save, and click **Refresh and test
    connections**.
@@ -165,17 +167,17 @@ also signs you in to Admin. Admin has release versions (with their product), cha
 - **Product and Client pickers** (signed in): choose the product, then, when it has clients, the client (or
   **Shared (all clients)**). Every page reloads for that choice, and the browser remembers it. Admins get a **+**
   beside each picker to add a product, or a client of the selected product (**+ Client** while it has none).
-- **Theme menu**: System, White, Black or a custom background colour, remembered per browser.
-- **Account**: your name (with an **Admin** badge), **Sign out** (this device) and **Sign out everywhere** (every
-  device).
-- **Left sidebar**: the pages you may open. On wide screens, **Collapse** shrinks it to icons (hover an icon for its
+- **Light theme** for everyone (`data-theme="light"` in `frontend/index.html`); there is no theme menu.
+- **Header**: a slim 48px bar with the logo and the pickers.
+- **Left sidebar**: your account and **Sign out** at the bottom (this device; the API's `auth/logout-all` still ends
+  every device's sign-in), and the pages you may open, minus any an admin turned off in **Settings → Menu**. On wide screens, **Collapse** shrinks it to icons (hover an icon for its
   name; remembered per browser). Below 900px it is a drawer opened from the menu button in the header.
 
 | Page | Who sees it |
 |---|---|
 | Dashboard | admins, Jira viewers (admins land here after signing in) |
 | Release Notes | everyone signed in |
-| Jira Tickets, Bitbucket Repositories, Commits & Pull Requests | admins, Jira viewers |
+| Jira Tickets, Repositories, Commits & Pull Requests | admins, Jira viewers |
 | Audit Logs, Import / Export, Settings / Integrations | admins |
 
 ### Dashboard
@@ -193,7 +195,7 @@ also signs you in to Admin. Admin has release versions (with their product), cha
   background for the next visit. Only the first visit after the server starts (or after Refresh now) waits.
   **Reload** waits for newly read counts.
 - **Published release branches**: with more than one published, a table compares them.
-- **Integration health**: whether Jira and Bitbucket answer, last successful sync, last error.
+- Whether Jira, Bitbucket and GitHub answer is on **Settings → Integrations**.
 
 ### Release Notes
 
@@ -222,7 +224,14 @@ also signs you in to Admin. Admin has release versions (with their product), cha
     to any change; add, caption or remove screenshots and videos (per change, or **Add to gallery**); **Delete
     version**.
   - **Email / download**: download the version's notes as an HTML file, or email it as an attachment (To, Cc, a
-    message), sent as described in [Email](#email).
+    message), sent as described in [Email](#email). Each product or client keeps its own **saved To / Cc
+    addresses**: the **+** beside To or Cc opens them in a popup (add several at once, or remove them), and the To
+    and Cc fields offer them in a dropdown (type to filter, "All saved", or type any other address and press Enter;
+    typed addresses aren't saved). **Saved messages** are shared by every product: the **+** beside Message opens them in a
+    popup, a grid of 10 per page (search, sort by Name or Message, « ‹ › » pages; click a row or **Use** to fill the
+    message, **+ New message**, **Save the typed one**, **Edit**, **Delete**). With AI on, **✦ Write with AI** drafts
+    the message. Tables
+    `release_email_contact` and `release_email_template`; changes are audited as `PRODUCT_CHANGE`.
 
 ### Jira Tickets
 
@@ -230,12 +239,14 @@ Live tickets from the configured Jira projects, always for one **published relea
 its release branch's commits. Filter by type, status, created dates and search. Tiles show the projects and whether
 Jira is connected. Admins have a link to add or remove Jira projects.
 
-### Bitbucket Repositories
+### Repositories
 
 - **Tiles**: the selected product's or client's repositories (and how many are private), the branches added in
-  Settings (or All), and the workspace.
-- **Linked repositories** (admins): **Add / remove repositories** for the selected product or client. Removing only
-  unlinks it from this product; a repository the app doesn't know yet is checked in Bitbucket first.
+  Settings (or All), and the Bitbucket workspace.
+- **Linked repositories** (admins): **Add / remove repositories** for the selected product or client: a Bitbucket slug
+  (`icrm-b2b-master`) or a GitHub repository as `owner/name` (`acme/icrm-mobile`). Removing only unlinks it from this
+  product; a repository the app doesn't know yet is checked in Bitbucket or GitHub first.
+- Each card says whether the repository is on **Bitbucket** or **GitHub**.
 - **Repository cards**: click one to see its branches (search, last commit, Jira keys, date, a link to its commits).
 - **Add / remove branches** (admins): limit the screens to chosen branches of that repository.
 
@@ -269,6 +280,7 @@ deletes, emails, access changes, integration and product changes. Filter, load m
 | **Audit log** | As the Audit Logs page. |
 | **Products** | Add products; per product: its **Shared (all clients)** repositories, its clients (add, remove) and each client's repositories; each one's **public link** with **Copy** and **New link**. See [Products and clients](#products-and-clients). |
 | **Integrations** | **Refresh and test connections** (clears the cache), integration health, the **Jira and Bitbucket connection** (URL, emails, workspace, tokens; saved encrypted, never shown again), **What the screens show** (the selected product's repositories, branches per repository, Jira projects, Jira fix versions) and the settings that stay in `.env`. |
+| **Menu** | Turn left-menu pages on or off for everyone (Dashboard, Jira Tickets, Repositories, Commits & Pull Requests, Audit Logs, Import / Export). A page that is off is gone from the menu and closed by its address too; admins then start on Release Notes. Release Notes and Settings always stay on. Stored as `MENU_HIDDEN` rows in `integration_scope`, audited as `INTEGRATION_SCOPE`. |
 
 ---
 
@@ -297,11 +309,39 @@ Sales Audit ───── Shared (all clients)
 
 1. In the header pick **IUC**, click **+ Client**, type **Client A**, **Add**. Repeat for Client B and Client C (or
    use **Settings → Products → New client of IUC**).
-2. Pick **IUC → Client A**. On **Bitbucket Repositories → Add / remove repositories**, add Client A's repository
-   (its slug, the last part of its Bitbucket URL). Or add it on its card in Settings → Products.
+2. Pick **IUC → Client A**. On **Repositories → Add / remove repositories**, add Client A's repository
+   (its Bitbucket slug, or GitHub owner/name). Or add it on its card in Settings → Products.
 3. On the Bitbucket page, click the repository and **Add / remove branches** for the branches to show.
 4. Publish Client A's release notes with **Import / Export** while Client A is selected.
 5. Share Client A's public link from **Settings → Products** (Client A's card → **Copy**).
+
+### Clients that share the product's release branch (Rona, PB, Citi …)
+
+iCRM's clients are built from iCRM's repository and the same `release/icrm_release_…` branch, so the branch mentions
+every client's Jira issues. Each client's card in **Settings → Products** has **Which Jira issues are <client>'s**;
+any one rule is enough:
+
+| Rule | Example | Picks |
+|---|---|---|
+| Whole Jira project | `CT` | every issue of project CT (all Citi's) |
+| Source Client value | `TT-Citi` | issues whose Jira field `JIRA_SOURCE_CLIENT_FIELD` (default "Source Client") has that value |
+| Single issues | `ICRM-101` | issues added by hand: type them, paste any text with keys in it, or import a CSV / text file (a Jira export works) |
+
+A client without repositories of its own builds from its product's (`release_generator.release_repositories`). Pick
+**iCRM → Rona** in the header and use **Import / Export → Draft from a release branch**: the draft keeps only Rona's issues ("Only iCRM – Rona's issues are
+kept: 40 of 200"), and the automatic sync adds only Rona's new ones. Rona's public link shows only Rona's versions.
+A client without rules keeps every issue on the branch; products (Shared) never filter. Changing rules doesn't touch
+published releases: remove issues from them by hand, or delete the version and draft it again. Code:
+`integrations/client_rules.py`; rules are `CLIENT_PROJECT`, `CLIENT_SOURCE` and `CLIENT_ISSUE` rows in
+`integration_scope` (repository = the client's product id), audited as `PRODUCT_CHANGE`. Deleting one client's version
+keeps the release branch in the screens' scope while another product or client with that repository has the version.
+
+**A client's own branch** (e.g. `citi_icrm_release_10_9_0_18122025_jan826`, `hotfix/pb_icrm_release_10_7_…`)
+doesn't follow the release naming, so it isn't listed as a version. Under **Draft from a release branch → Or pick the
+branch yourself**, search part of its name, tick one branch per repository, check the version (guessed from the name)
+and the branch it's compared with (the previous version's release branch), and draft; the client's rules still
+apply. The automatic sync follows only `release/icrm_release_…` branches, so a version drafted from a hand-picked
+branch isn't topped up later (`GET /api/integrations/release-notes/branches?q=`).
 
 ### Rules
 
@@ -415,8 +455,8 @@ Behind IIS the default request limit (30 MB) is enough; behind nginx raise `clie
 
 ## Jira and Bitbucket (live data)
 
-The Dashboard, Jira Tickets, Bitbucket Repositories and Commits & Pull Requests pages read Jira Cloud and Bitbucket
-Cloud **through Django** (`integrations/`). Tokens stay on the server; no response contains them. Without credentials
+The Dashboard, Jira Tickets, Repositories and Commits & Pull Requests pages read Jira Cloud, Bitbucket Cloud and
+GitHub **through Django** (`integrations/`). Tokens stay on the server; no response contains them. Without credentials
 each page says which settings are missing, and the rest of the app works.
 
 - **Configure:** **Settings → Integrations → Jira and Bitbucket connection** (Jira site URL, email, API token;
@@ -425,6 +465,43 @@ each page says which settings are missing, and the rest of the app works.
   unreadable: enter them again). Anything not saved there is read from `JIRA_*` / `BITBUCKET_*` in `.env`.
 - **Repositories:** the app's list is `BITBUCKET_REPOSITORIES` plus repositories admins add, minus `.env` ones they
   removed. Each product or client shows only the ones **linked to it** (see [Products](#products-and-clients)).
+- **GitHub repositories** are named `owner/name` and live in the same lists as Bitbucket ones, so a product can have
+  both; `integrations/repos.py` sends each call to `bitbucket_client.py` or `github_client.py`. Enter a **GitHub
+  token** in the connection form (or `GITHUB_TOKEN`): a fine-grained token with read access to **Contents**,
+  **Metadata** and **Pull requests** of those repositories, or a classic token with `repo`. For GitHub Enterprise
+  Server set `GITHUB_API_URL=https://<host>/api/v3`. Release branches, drafts, the Dashboard counts and the automatic
+  sync work the same. Differences: a release branch's own commits come from GitHub's compare API; without a branch,
+  Commits lists the default branch (Bitbucket: every branch); pull requests are OPEN, MERGED (closed and merged) or
+  DECLINED (closed without merging), with no SUPERSEDED and no comment count.
+  `manage.py check_integrations --github` tests the token and each GitHub repository.
+
+#### Step by step: a GitHub repository and its versions
+
+Example: this app's own repository, `https://github.com/Git-aiintelekt/ICRM-Release-App`.
+
+1. **Token.** GitHub → Settings → Developer settings → Fine-grained tokens → **Generate new token**. Resource owner
+   **Git-aiintelekt**, Repository access **Only select repositories** → `ICRM-Release-App`, Repository permissions
+   **Contents**, **Metadata** and **Pull requests**: Read-only. The organisation may have to approve the token.
+2. **Connect.** Release Manager → **Settings → Integrations → Jira and Bitbucket connection** → paste it as
+   **GitHub token** → **Save** → **Refresh and test connections**: GitHub shows **Connected**.
+3. **Link the repository.** **Settings → Products**: add a product (e.g. "Release Manager") or open one, and add the
+   repository as `Git-aiintelekt/ICRM-Release-App` (owner/name, not the URL). Pick that product in the header:
+   **Repositories** lists its branches, **Commits & Pull Requests** its commits and PRs.
+4. **Make a version.** A version is a branch named `release/icrm_release_<version>_<DDMMYYYY>`. From the project folder:
+
+   ```powershell
+   git fetch origin
+   git push origin origin/main:refs/heads/release/icrm_release_1_0_0_18122026
+   ```
+
+   (1.0.0, 18 Dec 2026). The next release is a new branch, e.g. `release/icrm_release_1_1_0_<date>`: its notes are the
+   commits not on the 1.0.0 branch. The first version, with no older branch, takes every commit on it.
+5. **Draft and publish.** **Import / Export → Draft from Bitbucket** (GitHub too) → pick the version → **Draft release
+   notes** → review → **Publish**. It appears on **Release Notes**.
+6. **Jira keys make the changes.** Each change in a draft is a Jira issue whose key (e.g. `CT-123`) is in a commit
+   message. Commits without a key add nothing, so write the key in every commit message (`CT-123 Fix backup
+   commands`). For a branch with no keys, publish it and add changes by hand (**Edit release → Add change**), or
+   upload a Word or CSV file instead.
 - **Counts:** open = status category not Done; resolved / closed = Done **and** a status in `JIRA_RESOLVED_STATUSES` /
   `JIRA_CLOSED_STATUSES` (anything else Done is "other done"); bugs = `JIRA_BUG_ISSUE_TYPES`. Configured names Jira
   doesn't have are ignored and reported, never sent in JQL.
@@ -456,10 +533,10 @@ from / thru dates.
 | What | How | Settings (`.env`) |
 |---|---|---|
 | Sign-in first | Every page opens on the sign-in form until the user signs in; release notes and screenshots need a signed-in user on the server too. The one exception is the [public page](#public-release-notes), when switched on. | |
-| Default admin | `manage.py setup` creates `releasemanager` / `releasemanager` only when there are no users. Until its password is changed the API answers 403 to everything except `/api/auth/me`, `/change-password` and the sign-outs, and Django Admin refuses it. | |
+| Default admin | `manage.py setup` creates `admin@aiintelekt.com` / `admin` only when there are no users (email: `DEFAULT_ADMIN_EMAIL`). Every account signs in with its email address. Until its password is changed the API answers 403 to everything except `/api/auth/me`, `/change-password` and the sign-outs, and Django Admin refuses it. | |
 | Rate limits | Sign-in, sign-up and password reset are counted per client IP; over the limit the API answers 429. | `THROTTLE_LOGIN` (10/min), `THROTTLE_REGISTER` (5/hour), `THROTTLE_PASSWORD_RESET` (5/hour), `NUM_PROXIES` |
 | Account lockout | After 5 failed sign-ins to one account its sign-in is refused for 15 minutes (audited). A password reset unlocks it. | `LOGIN_LOCKOUT_ATTEMPTS`, `LOGIN_LOCKOUT_SECONDS` |
-| Sign out | **Sign out** ends this device's token (`revoked_token`); **Sign out everywhere** ends every device's (`user_token_cutoff`, audited). A password change or disabling an account also ends every earlier sign-in. | |
+| Sign out | **Sign out** (bottom of the sidebar) ends this device's token (`revoked_token`); `POST /api/auth/logout-all` ends every device's (`user_token_cutoff`, audited). A password change or disabling an account also ends every earlier sign-in. | |
 | Password reset | **Forgot password** emails a link valid for `PASSWORD_RESET_TTL_SECONDS` (default 30 minutes), usable once. | `APP_BASE_URL` |
 | Self sign-up | Limited to `@aiintelekt.com` addresses by default; can be switched off. | `ALLOW_REGISTRATION`, `REGISTRATION_EMAIL_DOMAINS` |
 | Content Security Policy | Report-only by default (logged in the browser console). | `CSP_ENFORCE=true` |
@@ -508,6 +585,31 @@ refused from IPs on Spamhaus lists; from a fixed server IP, add it to the domain
 
 ---
 
+## AI: the Release assistant and writing help
+
+Release Manager uses **Claude** (Anthropic API, Python SDK `anthropic`; code in `releases/services/ai_assistant.py`).
+Nothing AI shows until an admin enters an **Anthropic API key** in **Settings → Integrations** (saved encrypted, like
+the Jira token) or sets `ANTHROPIC_API_KEY` in `.env`; then reload the page.
+
+| Feature | Where | Who |
+|---|---|---|
+| **Release assistant** | The **✦ Ask AI** button at the bottom right of every signed-in page | Everyone signed in |
+| **Write summary & highlights** | Edit release, and the review of an upload or draft (beside Summary) | Admins |
+| **Write with AI** (email message) | Email / download, beside Message | Admins |
+
+- The **assistant** answers questions about the **selected product's or client's** release notes ("What's new in
+  10.9.0?", "Which version fixed exports?", "Summarise the last 3 releases for Citi"). Those notes are sent as context
+  (cached by the API between questions), so it answers only from what the user can already see, names versions and
+  Jira keys, and says when the notes don't cover something. Above about 600,000 characters the oldest versions are left
+  out, and the answer says which. The conversation stays in the browser; a new product starts a new chat.
+- The **writing help** drafts text into the form; nothing is saved until the admin saves or publishes. Summaries and
+  emails leave Jira keys out.
+- **Data:** the release notes (titles, descriptions, Jira keys and summaries) of the selected product are sent to
+  Anthropic with each request; screenshots, users and tokens are not. Questions aren't stored or audited.
+- **Model and cost:** `AI_MODEL` (default `claude-opus-5-5`); each user can make `THROTTLE_AI` requests (default
+  60 per hour). If Claude declines a request, the API retries it on another model (`fallbacks: "default"`).
+- **Errors** (no key, wrong key, rate limit, no internet) show in the chat or beside the button as plain text.
+
 ## Database
 
 `react_database` on `localhost:3306` by default (`DB_*` in `.env`). The original tables are used as they are: their
@@ -520,6 +622,8 @@ each app's `0001_initial`).
 |---|---|---|
 | `release_product` | `releases.Product` | Products and clients (`parent_id` = the product), display order, public link key |
 | `release_product_repository` | `releases.ProductRepository` | Which Bitbucket repositories each product or client shows |
+| `release_email_contact` | `releases.EmailContact` | Saved To / Cc addresses of each product or client |
+| `release_email_template` | `releases.EmailTemplate` | Saved email messages, shared by every product |
 | `release_version` | `releases.ReleaseVersion` | Versions: product, number, date, status, summary, highlights, known issues, upgrade notes, Latest |
 | `release_item` | `releases.ReleaseItem` | Changes: category, title, description, Jira ID, order |
 | `release_image` | `releases.ReleaseImage` | Screenshots and videos (file in `<UPLOAD_DIR>/release-images/`) |
@@ -527,7 +631,7 @@ each app's `0001_initial`).
 | `app_user`, `app_user_security_group` | `accounts.AppUser`, `AppUserSecurityGroup` | Users and their roles |
 | `revoked_token`, `user_token_cutoff` | `accounts` | Signed-out tokens |
 | `audit_log` | `audit.AuditLog` | The audit log |
-| `integration_scope` | `integrations.IntegrationScope` | Branches, fix versions, added Jira projects and repositories, version start dates |
+| `integration_scope` | `integrations.IntegrationScope` | Branches, fix versions, added Jira projects and repositories, version start dates, menus turned off, clients' Jira rules |
 | `integration_credential` | `integrations.IntegrationCredential` | Jira / Bitbucket connection settings, encrypted |
 | `jira_issue`, `jira_seed_entry`, `jira_table_entry` | `jira` | The imported Jira list (its tab is hidden on the Jira page) |
 | `django_*`, `auth_*` | Django | Migrations, sessions, admin log, permissions |
@@ -585,7 +689,7 @@ send **`X-Product: <id>`** (the header's product or client; none = the first pro
 | `POST /api/admin/products` (`{name, parentId?}`), `DELETE /api/admin/products/{id}`, `POST /api/admin/products/{id}/public-key` | `releases.api.add_product`, `remove_product`, `new_public_key` | FULLADMIN, audited as `PRODUCT_CHANGE` |
 | `POST /api/integrations/products/{id}/repositories` (`{repository}`), `DELETE .../repositories/{slug}` | `integrations.api.product_repository_*` | FULLADMIN, audited as `PRODUCT_CHANGE` |
 | `POST /api/admin/releases/parse` (file), `POST /api/admin/releases` (publish) | `releases.api.parse_upload`, `publish` | FULLADMIN |
-| `PATCH/DELETE /api/admin/releases/{id}`; `POST .../{id}/items`, `.../{id}/items/import`, `.../{id}/images`; `GET .../{id}/notes-file`; `POST .../{id}/email` | `releases.api` | FULLADMIN |
+| `PATCH/DELETE /api/admin/releases/{id}`; `POST .../{id}/items`, `.../{id}/items/import`, `.../{id}/images`; `GET .../{id}/notes-file`; `POST .../{id}/email`; `GET /api/admin/email-settings`, `POST /api/admin/email-contacts`, `DELETE .../email-contacts/{id}`, `POST /api/admin/email-templates`, `PUT/DELETE .../email-templates/{id}` (addresses are the `X-Product`'s) | `releases.api` | FULLADMIN |
 | `PATCH/DELETE /api/admin/release-items/{id}`, `/api/admin/release-images/{id}` | `releases.api` | FULLADMIN |
 | `POST /api/auth/register`, `/login`, `/forgot-password`, `/reset-password`, `/change-password`, `/logout`, `/logout-all`; `GET /api/auth/me`, `/api/auth/options` | `accounts.api` | public / signed in |
 | `GET /api/admin/users`, `PATCH /api/admin/users/{id}` | `accounts.api` | FULLADMIN |
@@ -607,10 +711,10 @@ send **`X-Product: <id>`** (the header's product or client; none = the first pro
 | `config/` | Settings (`settings/base.py`, `dev.py`, `prod.py`), URLs, shared API helpers, email config, health check, the MySQL 5.5 backend |
 | `accounts/` | Users, roles, sign-in, tokens, password hashing, `setup` and `send_test_email` commands |
 | `audit/` | The audit log model, recording and the audit API |
-| `releases/` | Products, clients, versions, changes, screenshots; `products.py` (which product a request is about); `services/` (Word / CSV parsers, images, Latest, JSON, email) |
-| `integrations/` | Jira and Bitbucket clients, cache, credentials, scope, release drafting (`release_generator.py`) and their API |
+| `releases/` | Products, clients, versions, changes, screenshots, saved email addresses and messages; `products.py` (which product a request is about); `services/` (Word / CSV parsers, images, Latest, JSON, email, `ai_assistant.py` for Claude) |
+| `integrations/` | Jira, Bitbucket and GitHub clients (`repos.py` picks one per repository), cache, credentials, scope, release drafting (`release_generator.py`) and their API |
 | `jira/` | The imported Jira list |
-| `frontend/` | The React app: `src/pages/` (one per page), `src/components/`, `src/context/` (sign-in, product), `src/services/` (API calls), `src/lib/`; built into `frontend/dist/` |
+| `frontend/` | The React app: `src/pages/` (one per page), `src/components/`, `src/context/` (sign-in, product), `src/services/` (API calls), `src/lib/`; built into `frontend/dist/`. Sign-in, Release Notes and Change password are in the main bundle; every other page and the AI chat are separate files loaded when first opened (`lazy()` in `App.jsx`) |
 | `frontend_app/` | Serves the built React app for every non-API URL |
 | `scripts/` | `smoke_api.py`: every endpoint against the real database, rolled back |
 | `media/`, `sent_emails/`, `backups/` | Uploaded files, saved emails, database dumps (all git-ignored) |
@@ -629,6 +733,7 @@ send **`X-Product: <id>`** (the header's product or client; none = the first pro
 | `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_HOST`, `DB_PORT` | `react_database`, `root`, -, `localhost`, `3306` | MySQL |
 | `ALLOWED_HOSTS`, `CSRF_TRUSTED_ORIGINS`, `SECURE_SSL_REDIRECT`, `SECURE_HSTS_SECONDS` | - | Production |
 | `APP_BASE_URL` | `http://localhost:8000` | Links in emails |
+| `DEFAULT_ADMIN_EMAIL` | `admin@aiintelekt.com` | Sign-in email of the default admin |
 | `UPLOAD_DIR` | `media/` | Screenshots and videos |
 | `ENABLE_DJANGO_ADMIN` | `false` | Django Admin at `/admin/` |
 | `PUBLIC_RELEASE_NOTES`, `THROTTLE_PUBLIC` | `false`, `60/min` | Public release notes |
@@ -639,8 +744,13 @@ send **`X-Product: <id>`** (the header's product or client; none = the first pro
 | `JIRA_BASE_URL`, `JIRA_CLOUD_ID`, `JIRA_EMAIL`, `JIRA_API_TOKEN` | - | Jira connection (or enter in the app) |
 | `JIRA_PROJECT_KEYS` | `CS,IBP,CT,CP` | Jira projects (more can be added in the app) |
 | `JIRA_BUG_ISSUE_TYPES`, `JIRA_RESOLVED_STATUSES`, `JIRA_CLOSED_STATUSES`, `JIRA_FIX_VERSION_MAP` | `Bug`, `Resolved`, `Closed,Done` | Ticket counting |
+| `JIRA_SOURCE_CLIENT_FIELD` | `Source Client` | The Jira field (name or `customfield_…` id) a client's Source Client rules match |
 | `BITBUCKET_WORKSPACE`, `BITBUCKET_EMAIL`, `BITBUCKET_API_TOKEN` / `BITBUCKET_ACCESS_TOKEN` | - | Bitbucket connection (or enter in the app) |
-| `BITBUCKET_REPOSITORIES` | `icrm-base-framework-master,icrm-b2b-master` | Starting repositories (more can be added in the app) |
+| `BITBUCKET_REPOSITORIES` | `icrm-base-framework-master,icrm-b2b-master` | Starting repositories, Bitbucket slugs or GitHub `owner/name` (more can be added in the app) |
+| `ANTHROPIC_API_KEY` | - | Claude, for the AI features (or enter it in the app); without it they're hidden |
+| `AI_MODEL`, `THROTTLE_AI` | `claude-opus-5-5`, `60/hour` | The Claude model, and AI requests per user |
+| `AI_USE_LOCAL_SIGN_IN` | `false` | Local development only: `true` uses the SDK's own sign-in (`ant auth login`) when no key is set |
+| `GITHUB_TOKEN`, `GITHUB_API_URL` | -, `https://api.github.com` | GitHub connection (or enter the token in the app); the URL only for GitHub Enterprise Server |
 | `INTEGRATION_TIMEOUT_SECONDS`, `INTEGRATION_CACHE_SECONDS` | 15, 300 | Jira / Bitbucket request timeout and cache |
 | `RELEASE_BRANCH_SYNC` | `true` | Published releases add the Jira issues committed to their release branch afterwards, by themselves (see Release Notes) |
 
@@ -702,6 +812,10 @@ and pull request once the project is in a Bitbucket repository.
 | Public link says the notes aren't available | `PUBLIC_RELEASE_NOTES=true` and restart; or the link was replaced with **New link**: copy the current one |
 | A migration fails with "Unknown table 'check_constraints'" | MySQL 5.5 can't run that automatic change: write it as plain SQL (see [Database](#database)) |
 | Port 8000 in use | `runserver 8001` |
+| No **✦ Ask AI** button | Enter the Anthropic API key in Settings → Integrations (or `ANTHROPIC_API_KEY` in `.env` and restart), then reload the page |
+| AI says the key is wrong, or "too many requests" | Check the key at platform.claude.com; the per-user limit is `THROTTLE_AI` (60/hour) |
+| `ModuleNotFoundError: anthropic` | `.venv\Scripts\pip install -r requirements.txt`, then restart |
+| "Loading…" stays on a page | The browser has an old build: hard-refresh (Ctrl+Shift+R) |
 
 ---
 
@@ -710,4 +824,6 @@ and pull request once the project is in a Bitbucket repository.
 This app replaced `python-backend` (FastAPI) and `my-react-app`; both folders have been deleted. It still works on
 that app's database (`react_database`) as it is, and keeps its password and token formats. Verified during that
 migration (2026-09-30) against the real data: every admin page loads, 41/41 API checks, 16/16 browser checks.
-Products, clients and per-client public links were added on 2026-10-23.
+Products, clients and per-client public links were added on 2026-10-23. On 2026-12-18: turning menu pages off, client
+Jira rules (whole projects, Source Client values, single issues), clients using their product's repositories, the branch
+picker, saved email addresses and messages, the AI assistant and writing help (Claude), and pages loaded on demand.

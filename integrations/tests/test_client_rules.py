@@ -1,0 +1,211 @@
+"""A client's own Jira issues on a shared release branch: rules, drafts, the release sync and the API (MOCKED)."""
+from contextlib import nullcontext
+from unittest import mock
+
+from django.test import SimpleTestCase, override_settings
+
+from integrations import api, client_rules
+from integrations import release_generator as g
+from integrations import release_sync
+
+from .base import IntegrationTestCase
+from .fakes import FakeHttp, FakeProduct, FakeUser
+
+ADMIN = FakeUser(admin=True)
+VIEWER = FakeUser(jira=True)
+
+
+def rules(projects=(), sources=(), issues=()):
+    make = lambda values: [{"id": i, "value": v} for i, v in enumerate(values, 1)]  # noqa: E731
+    return {"projects": make(projects), "sources": make(sources), "issues": make(issues)}
+
+
+def client(id=12, name="Rona"):
+    product = FakeProduct(id=id, name=name)
+    product.parent_id = 1
+    product.label = f"iCRM – {name}"
+    return product
+
+
+class MatchTests(SimpleTestCase):
+    def test_a_project_a_source_client_or_a_hand_added_issue_is_enough(self):
+        r = rules(projects=["CT"], sources=["TT-Citi"], issues=["CS-7"])
+        self.assertTrue(client_rules.matches("ct-1", None, r))
+        self.assertTrue(client_rules.matches("CS-7", None, r))
+        self.assertTrue(client_rules.matches("CS-8", {"sourceClients": ["tt-citi "]}, r))
+        self.assertFalse(client_rules.matches("CS-8", {"sourceClients": ["TT-Rona"]}, r))
+        self.assertFalse(client_rules.matches("CTX-1", None, r))  # another project that starts the same
+        self.assertFalse(client_rules.is_active(rules()))
+
+    def test_field_values_of_every_shape(self):
+        self.assertEqual(client_rules.field_texts({"value": "TT-Citi"}), ["TT-Citi"])
+        self.assertEqual(client_rules.field_texts([{"value": "A"}, {"value": "B"}]), ["A", "B"])
+        self.assertEqual(client_rules.field_texts({"value": "Citi", "child": {"value": "TT-Citi"}}), ["Citi", "TT-Citi"])
+        self.assertEqual(client_rules.field_texts("TT-Citi"), ["TT-Citi"])
+        self.assertEqual(client_rules.field_texts(None), [])
+
+    def test_products_have_no_rules(self):
+        with mock.patch("integrations.client_rules.IntegrationScope.objects") as rows:
+            self.assertFalse(client_rules.is_active(client_rules.rules_for(FakeProduct())))
+            rows.filter.assert_not_called()
+
+
+class DraftTests(IntegrationTestCase):
+    """Rona shares iCRM's release branch: its draft keeps only its own issues."""
+
+    def setUp(self):
+        super().setUp()
+        self.serve(FakeHttp().on("GET", r"/rest/api/3/field", [{"id": "customfield_10050", "name": "Source Client"}]))
+        self.product = client()
+        mock.patch("integrations.release_generator.versions", return_value=[{
+            "version": "9.0.0", "date": "2025-12-18", "published": False,
+            "repositories": [{"repository": "icrm-b2b-master", "branch": "release/icrm_release_9_0_0_18122025",
+                              "previousBranch": "icrm_release_8_5_0_08102025", "previousVersion": "8.5.0"}]}]).start()
+        mock.patch("integrations.release_generator.commit_keys", return_value=(["CS-1", "CS-2", "CT-3", "IBP-4"], 9, [])).start()
+        issues = {
+            "CS-1": {"summary": "For Rona", "description": None, "issueType": "Bug", "labels": [], "done": True,
+                     "sourceClients": ["TT-Rona"]},
+            "CS-2": {"summary": "For PB", "description": None, "issueType": "Bug", "labels": [], "done": True,
+                     "sourceClients": ["TT-PB"]},
+            "CT-3": {"summary": "Rona project", "description": None, "issueType": "Story", "labels": [], "done": True,
+                     "sourceClients": []},
+            "IBP-4": {"summary": "Picked by hand", "description": None, "issueType": "Task", "labels": [], "done": True,
+                      "sourceClients": []},
+        }
+        # Jira answers with the Source Client values only when the field is asked for.
+        self.jira = mock.patch("integrations.release_generator._jira_issues", side_effect=lambda keys, field=None: {
+            k: {**v, "sourceClients": v["sourceClients"] if field else []} for k, v in issues.items()}).start()
+
+    def draft(self, client_rules_):
+        with mock.patch("integrations.release_generator.client_rules.rules_for", return_value=client_rules_):
+            return g.generate(self.product, "9.0.0")
+
+    def test_only_the_clients_issues_are_drafted(self):
+        draft = self.draft(rules(projects=["CT"], sources=["TT-Rona"], issues=["IBP-4"]))
+        self.assertEqual(sorted(i["jiraId"] for i in draft["items"]), ["CS-1", "CT-3", "IBP-4"])
+        self.assertIn("3 of 4", " ".join(draft["warnings"]))
+        self.assertEqual(self.jira.call_args.args[1], "customfield_10050")  # the Source Client field was read
+        self.assertEqual(draft["source"]["clientIssues"], 3)
+
+    def test_without_rules_everything_on_the_branch_is_drafted(self):
+        draft = self.draft(rules())
+        self.assertEqual(len(draft["items"]), 4)
+        self.assertIsNone(self.jira.call_args.args[1])  # the field isn't even looked up
+
+    @override_settings(JIRA_SOURCE_CLIENT_FIELD="Client of the issue")
+    def test_a_missing_source_client_field_is_reported(self):
+        draft = self.draft(rules(sources=["TT-Rona"]))
+        self.assertEqual(draft["items"], [])
+        self.assertIn('no field named "Client of the issue"', " ".join(draft["warnings"]))
+
+
+class SyncTests(IntegrationTestCase):
+    def test_the_sync_adds_only_the_clients_new_issues(self):
+        release = mock.Mock(pk=5, product_id=12, version="9.0.0")
+        release.items.exclude.return_value.exclude.return_value.values_list.return_value = []
+        release.items.filter.return_value.aggregate.return_value = {"m": 0}
+        mock.patch("integrations.release_sync.ReleaseVersion.objects").start().filter.return_value.first.return_value = release
+        mock.patch("integrations.release_sync.IntegrationScope.objects").start().filter.return_value.values_list.return_value = []
+        mock.patch("integrations.release_sync.repos.Client").start()
+        mock.patch("integrations.release_sync.release_generator.branch_repositories").start()
+        mock.patch("integrations.release_sync.release_generator.commit_keys", return_value=(["CS-1", "CT-3"], 2, [])).start()
+        mock.patch("integrations.release_sync.JiraClient").start().return_value.issue_statuses.return_value = {
+            "CS-1": {"key": "CS-1"}, "CT-3": {"key": "CT-3"}}
+        mock.patch("integrations.release_generator._jira_issues", return_value={
+            "CS-1": {"summary": "For PB", "description": None, "issueType": "Bug", "labels": [], "done": True},
+            "CT-3": {"summary": "Rona's", "description": None, "issueType": "Bug", "labels": [], "done": True}}).start()
+        mock.patch("integrations.release_generator.client_rules.rules_for", return_value=rules(projects=["CT"])).start()
+        create = mock.patch("integrations.release_sync.ReleaseItem.objects.create").start()
+        mock.patch("integrations.release_sync.transaction.atomic", return_value=nullcontext()).start()
+        mock.patch("integrations.release_sync.record").start()
+        entry = {"version": "9.0.0", "branches": [{"repository": "icrm-b2b-master", "branch": "release/icrm_release_9_0_0_x"}]}
+        self.assertEqual(release_sync.sync_release(client(), entry), ["CT-3"])
+        self.assertEqual([c.kwargs["jira_id"] for c in create.call_args_list], ["CT-3"])
+
+
+class ApiTests(IntegrationTestCase):
+    def setUp(self):
+        super().setUp()
+        self.serve(FakeHttp())
+        self.client_product = client()
+        mock.patch("integrations.api._product_or_404",
+                   side_effect=lambda pid: {12: self.client_product, 1: FakeProduct()}.get(int(pid))).start()
+        self.rows = mock.patch("integrations.api.IntegrationScope").start()
+        self.rows.objects.filter.return_value.values_list.return_value = ["CT"]  # Rona has CT already
+        mock.patch("integrations.api.client_rules.rules_for", return_value=rules()).start()
+
+    def add(self, user=ADMIN, product_id=12, **data):
+        return self.call(api.client_rule_list, user, method="post", data=data, product_id=product_id)
+
+    def test_keys_are_checked_and_ones_it_has_are_skipped(self):
+        response = self.add(kind="project", values=["ct", "cs", "CS"])
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual((response.data["added"], response.data["skipped"]), (1, 1))
+        self.assertEqual([c.kwargs["value"] for c in self.rows.call_args_list], ["CS"])
+        self.assertEqual(self.add(kind="project", values=["C T"]).status_code, 400)
+        self.assertEqual(self.add(kind="issue", values=["ICRM"]).status_code, 400)
+        self.assertEqual(self.add(kind="project", values=[]).status_code, 400)
+
+    def test_issue_keys_are_imported_from_any_text(self):
+        response = self.add(kind="issue", text="Key,Summary\nicrm-12,Fix\nCT-3,Report\nICRM-12,dup\n")
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual([c.kwargs["value"] for c in self.rows.call_args_list], ["ICRM-12", "CT-3"])
+
+    def test_source_client_values_keep_their_case(self):
+        self.add(kind="source", values=[" TT-Citi "])
+        self.assertEqual(self.rows.call_args.kwargs["value"], "TT-Citi")
+
+    def test_only_admins_and_only_clients(self):
+        self.assertEqual(self.add(user=VIEWER, kind="project", values=["CT"]).status_code, 403)
+        self.assertEqual(self.add(product_id=1, kind="project", values=["CT"]).status_code, 400)
+        self.assertEqual(self.add(product_id=99, kind="project", values=["CT"]).status_code, 404)
+
+
+class InheritedRepositoryTests(SimpleTestCase):
+    def test_a_client_without_repositories_builds_from_its_products(self):
+        rona = client()
+        rona.parent = FakeProduct()
+        own = {1: ["icrm-b2b-master"], 12: []}
+        with mock.patch("integrations.release_generator.bitbucket_client.repositories",
+                        side_effect=lambda product: own[product.id]):
+            self.assertEqual(g.release_repositories(rona), ["icrm-b2b-master"])
+            own[12] = ["rona-own"]
+            self.assertEqual(g.release_repositories(rona), ["rona-own"])  # its own, once it has some
+            own[1] = []
+            self.assertEqual(g.release_repositories(FakeProduct()), [])  # products never borrow
+
+
+class PickedBranchTests(IntegrationTestCase):
+    """A client's own branch, picked by hand (citi_icrm_release_10_9_0_18122025_jan826)."""
+
+    def setUp(self):
+        super().setUp()
+        self.serve(FakeHttp())
+        mock.patch("integrations.release_generator.release_repositories", return_value=["icrm-b2b-master"]).start()
+        names = ["citi_icrm_release_10_9_0_18122025_jan826", "release/icrm_release_10_8_5_08102025",
+                 "release/icrm_release_10_9_0_18122025"]
+        client_ = mock.patch("integrations.release_generator.repos.Client").start().return_value
+        client_.release_branch_names.side_effect = lambda slug, text: [n for n in names if text in n]
+
+    def test_the_version_and_the_branch_to_compare_with_are_guessed(self):
+        self.assertEqual(g.guess_branch("hotfix/pb_icrm_release_10_7_27022025")["version"], "10.7")
+        self.assertIsNone(g.guess_branch("anand_repo_nov23_2026"))
+        self.assertEqual(g.find_branches(self.product, "citi"), [{
+            "repository": "icrm-b2b-master", "branch": "citi_icrm_release_10_9_0_18122025_jan826", "version": "10.9.0",
+            "date": "2025-12-18", "previousBranch": "release/icrm_release_10_8_5_08102025"}])
+
+    def test_a_draft_reads_the_picked_branch(self):
+        mock.patch("integrations.release_generator.ReleaseVersion.objects.filter").start().return_value.exists.return_value = False
+        keys = mock.patch("integrations.release_generator.commit_keys", return_value=([], 0, [])).start()
+        response = self.call(api.release_draft, ADMIN, method="post", data={"version": "10.9.0", "branches": [
+            {"repository": "icrm-b2b-master", "branch": "citi_icrm_release_10_9_0_18122025_jan826",
+             "previousBranch": "release/icrm_release_10_8_5_08102025"}]})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(keys.call_args.args[1][0]["branch"], "citi_icrm_release_10_9_0_18122025_jan826")
+        self.assertEqual(response.data["releaseDate"], "2025-12-18")
+        bad = {"version": "10.9.0", "branches": [{"repository": "other-repo", "branch": "x"}]}
+        self.assertEqual(self.call(api.release_draft, ADMIN, method="post", data=bad).status_code, 400)
+        twice = {"version": "10.9.0", "branches": [{"repository": "icrm-b2b-master", "branch": "a"},
+                                                   {"repository": "icrm-b2b-master", "branch": "b"}]}
+        self.assertEqual(self.call(api.release_draft, ADMIN, method="post", data=twice).status_code, 400)
+        self.assertEqual(self.call(api.release_branch_search, ADMIN, data=None, path="/api/x?q=c").status_code, 400)

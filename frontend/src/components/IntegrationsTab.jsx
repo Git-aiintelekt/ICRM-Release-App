@@ -10,10 +10,11 @@ const SETTINGS_HELP = [
   ['JIRA_PROJECT_KEYS', 'Projects to count and list, comma-separated (more can be added below)'],
   ['JIRA_RESOLVED_STATUSES / JIRA_CLOSED_STATUSES', 'Done-category status names counted as resolved / closed'],
   ['JIRA_FIX_VERSION_MAP', 'Optional: app version = Jira fix version names, for release-wise summaries'],
-  ['BITBUCKET_REPOSITORIES', 'Repository slugs, comma-separated (more can be added on the Bitbucket page)'],
+  ['BITBUCKET_REPOSITORIES', 'Repositories, comma-separated: Bitbucket slugs and GitHub owner/name (more can be added on the Repositories page)'],
+  ['GITHUB_API_URL', 'Only for GitHub Enterprise Server: https://<host>/api/v3'],
 ];
 
-// Settings → Integrations: the Jira / Bitbucket connection, its health and a cache refresh. Tokens are never sent
+// Settings → Integrations: the Jira / Bitbucket / GitHub connection, its health and a cache refresh. Tokens are never sent
 // to the browser; the form only shows whether each one is set.
 function IntegrationsTab() {
   const status = useApi(() => getIntegrationStatus(), []);
@@ -40,8 +41,8 @@ function IntegrationsTab() {
         <>
           <div className="settings-toolbar">
             <p className="settings-hint">
-              Jira and Bitbucket answers are reused for {Math.round(data.cacheSeconds / 60)} minutes. Refresh to fetch fresh data
-              and test both connections now.
+              Jira, Bitbucket and GitHub answers are reused for {Math.round(data.cacheSeconds / 60)} minutes. Refresh to fetch fresh data
+              and test the connections now.
             </p>
             <button type="button" className="button button-primary" onClick={refresh} disabled={refreshing}>
               {refreshing ? 'Testing…' : 'Refresh and test connections'}
@@ -56,7 +57,7 @@ function IntegrationsTab() {
             <ul className="plain-list integration-checks">
               {Object.entries(result.checks).map(([name, check]) => (
                 <li key={name}>
-                  <strong>{name === 'jira' ? 'Jira' : 'Bitbucket'}:</strong>{' '}
+                  <strong>{{ jira: 'Jira', bitbucket: 'Bitbucket', github: 'GitHub' }[name] ?? name}:</strong>{' '}
                   {check.ok
                     ? `connected${check.account ? ` as ${check.account}` : ''}${check.repository ? ` (${check.repository})` : ''}`
                     : check.detail}{' '}
@@ -68,7 +69,7 @@ function IntegrationsTab() {
 
           <HealthPanel status={data} />
 
-          <h3 className="integration-subhead">Jira and Bitbucket connection</h3>
+          <h3 className="integration-subhead">Jira, Bitbucket and GitHub connection</h3>
           <p className="settings-hint">
             Saved on the server, encrypted. A saved token is never shown again. Anything left empty here uses the
             value from the server&apos;s <code>.env</code>, if there is one.

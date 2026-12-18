@@ -22,8 +22,7 @@ from audit import models as audit
 from audit.service import record
 from releases.models import Product, ReleaseItem, ReleaseVersion
 
-from . import bitbucket_client, jira_client, release_generator, scope
-from .bitbucket_client import BitbucketClient
+from . import jira_client, release_generator, repos, scope
 from .jira_client import JiraClient
 from .models import REMOVED_ISSUE, IntegrationScope
 
@@ -53,7 +52,7 @@ def sync_in_background(product) -> bool:
     from django.conf import settings
     if product is None or not settings.RELEASE_BRANCH_SYNC:
         return False
-    if not (jira_client.is_configured() and bitbucket_client.is_configured()):
+    if not (jira_client.is_configured() and repos.any_configured()):
         return False
     if not django_cache.add(f"release-sync:{product.id}", True, timeout=settings.INTEGRATION_CACHE_SECONDS):
         return False
@@ -87,8 +86,8 @@ def sync_release(product, entry) -> list[str]:
     release = ReleaseVersion.objects.filter(product_id=product.id, version=entry["version"]).first()
     if release is None:
         return []
-    bb = BitbucketClient()
-    keys, _, _ = release_generator.commit_keys(bb, release_generator.branch_repositories(bb, entry["branches"]))
+    client = repos.Client()
+    keys, _, _ = release_generator.commit_keys(client, release_generator.branch_repositories(client, entry["branches"]))
     existing = {k.upper() for k in release.items.exclude(jira_id__isnull=True).exclude(jira_id="")
                 .values_list("jira_id", flat=True)}
     removed = set(IntegrationScope.objects.filter(kind=REMOVED_ISSUE, repository=removed_scope(product.id, release.version))
@@ -110,7 +109,8 @@ def sync_release(product, entry) -> list[str]:
     if not new:
         return []
 
-    details = release_generator._jira_issues(sorted(new))
+    # A client that shares its product's branch (client_rules.py) gets only its own issues.
+    details, _, new, _ = release_generator.client_issues(product, new)
     added = []
     with transaction.atomic():
         added_at = timezone.now()  # one time: the issues added together stay together, on top

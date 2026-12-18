@@ -190,3 +190,37 @@ class ReleaseUpload(models.Model):
 
     def __str__(self):
         return self.file_name
+
+
+class EmailContact(models.Model):
+    """A saved To or Cc address of a product or client (its "Email / download" form offers them)."""
+
+    TO, CC = "TO", "CC"
+    product = models.ForeignKey(Product, on_delete=models.CASCADE, related_name="email_contacts")
+    kind = models.CharField(max_length=2, choices=[(TO, "To"), (CC, "Cc")])
+    email = models.CharField(max_length=191)
+
+    class Meta:
+        db_table = "release_email_contact"
+        ordering = ["product", "kind", "email"]
+        constraints = [models.UniqueConstraint(fields=["product", "kind", "email"], name="release_email_contact_unique")]
+
+    def __str__(self):
+        return f"{self.product} {self.kind}: {self.email}"
+
+
+class EmailTemplate(models.Model):
+    """A saved email message, reusable in every product's "Email / download" form."""
+
+    name = models.CharField(max_length=100, unique=True)
+    message = models.TextField()
+    updated_at = models.DateTimeField(default=timezone.now)
+    updated_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+                                   related_name="+", db_constraint=False)
+
+    class Meta:
+        db_table = "release_email_template"
+        ordering = ["name"]
+
+    def __str__(self):
+        return self.name

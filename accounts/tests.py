@@ -107,7 +107,7 @@ class AuthApiTestCase(SimpleTestCase):
 class LoginLimitTests(AuthApiTestCase):
     def setUp(self):
         super().setUp()
-        self.authenticate = mock.patch("accounts.api.EmailOrUsernameBackend.authenticate", return_value=None).start()
+        self.authenticate = mock.patch("accounts.api.EmailBackend.authenticate", return_value=None).start()
         mock.patch.object(LoginThrottle, "THROTTLE_RATES", {"login": "1000/min"}).start()
 
     def login(self, email="victim@aiintelekt.com", ip="10.0.0.1"):
@@ -254,3 +254,13 @@ class PasswordChangeGateTests(SimpleTestCase):
     def test_everything_is_open_after_the_change(self):
         self.user.must_change_password = False
         self.assertEqual(self.authenticate("/api/admin/users"), (self.user, "t"))
+
+
+class HiddenMenuTests(SimpleTestCase):
+    def test_every_user_gets_the_turned_off_menus(self):
+        from accounts.api import user_json
+        user = mock.Mock(id=3, username="a@b.test", email="a@b.test", display_name=None, must_change_password=False)
+        user.active_groups.return_value = set()
+        with mock.patch("integrations.scope.hidden_menus", return_value=["/jira", "/audit"]), \
+                mock.patch("releases.services.ai_assistant.is_configured", return_value=True):
+            self.assertEqual(user_json(user)["hiddenMenus"], ["/jira", "/audit"])

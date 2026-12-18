@@ -3,8 +3,9 @@ admin account when there are no users yet. Safe to run any number of times; `run
 
     .venv\\Scripts\\python manage.py setup
 
-The default account is releasemanager / releasemanager. Signing in with it shows only a password change form until a new password is
-chosen, and Django Admin stays closed to it until then.
+The default account signs in as DEFAULT_ADMIN_EMAIL (admin@aiintelekt.com) / admin. Signing in with it shows only a
+password change form until a new password is chosen, and Django Admin stays closed to it until then. An older database's
+default account "releasemanager" is renamed to "admin" with that email; it keeps its password and history.
 """
 import re
 
@@ -17,14 +18,15 @@ from django.db import OperationalError, connection, transaction
 from accounts.models import AppUser, PasswordChangeRequired
 from releases.services.latest import refresh_latest
 
-DEFAULT_ADMIN_USERNAME = "releasemanager"
-DEFAULT_ADMIN_PASSWORD = "releasemanager"
+DEFAULT_ADMIN_USERNAME = "admin"
+DEFAULT_ADMIN_PASSWORD = "admin"
+OLD_DEFAULT_ADMIN_USERNAME = "releasemanager"
 UNKNOWN_DATABASE = 1049
 DATABASE_NAME_RE = re.compile(r"^[A-Za-z0-9_]{1,64}$")
 
 
 class Command(BaseCommand):
-    help = "Create the database, its tables and a default admin (releasemanager / releasemanager) where they are missing."
+    help = "Create the database, its tables and a default admin (admin@aiintelekt.com / admin) where they are missing."
     # The system checks connect to the database, which may not exist yet; migrate runs them afterwards.
     requires_system_checks = []
 
@@ -33,7 +35,9 @@ class Command(BaseCommand):
         call_command("migrate", interactive=False, verbosity=0)
         self.stdout.write("Tables are up to date.")
         refresh_latest()  # Latest = the highest released version number, also for data saved before that rule
+        self.rename_old_default_admin()
         self.create_default_admin()
+        self.warn_accounts_without_email()
         if not (settings.BASE_DIR / "frontend" / "dist" / "index.html").exists():
             self.stdout.write(self.style.WARNING(
                 "The React app isn't built yet: run  cd frontend; npm ci; npm run build  before opening the site."))
@@ -58,12 +62,38 @@ class Command(BaseCommand):
         connection.close()
         self.stdout.write(self.style.SUCCESS(f"Created the database {name}."))
 
+    def rename_old_default_admin(self):
+        """The default account used to be "releasemanager" with no email; sign-in now takes only an email."""
+        old = AppUser.objects.filter(username=OLD_DEFAULT_ADMIN_USERNAME).first()
+        if old is None or AppUser.objects.filter(username=DEFAULT_ADMIN_USERNAME).exists():
+            return
+        email = settings.DEFAULT_ADMIN_EMAIL
+        if old.email is None and AppUser.objects.filter(email=email).exists():
+            self.stdout.write(self.style.WARNING(
+                f"Can't rename {OLD_DEFAULT_ADMIN_USERNAME}: another account already uses {email}. "
+                "Set DEFAULT_ADMIN_EMAIL in .env to a free address and run setup again."))
+            return
+        old.username = DEFAULT_ADMIN_USERNAME
+        old.email = old.email or email
+        old.save(update_fields=["username", "email"])
+        self.stdout.write(self.style.SUCCESS(
+            f"Renamed the account {OLD_DEFAULT_ADMIN_USERNAME} to {DEFAULT_ADMIN_USERNAME}: sign in as {old.email} "
+            "with its current password."))
+
     def create_default_admin(self):
         if AppUser.objects.exists():
             return
+        email = settings.DEFAULT_ADMIN_EMAIL
         with transaction.atomic():
-            user = AppUser.objects.create_user(DEFAULT_ADMIN_USERNAME, DEFAULT_ADMIN_PASSWORD, is_admin=True)
+            user = AppUser.objects.create_user(DEFAULT_ADMIN_USERNAME, DEFAULT_ADMIN_PASSWORD, email=email,
+                                               is_admin=True)
             PasswordChangeRequired.objects.create(user=user)
         self.stdout.write(self.style.WARNING(
-            f"Created the default admin: {DEFAULT_ADMIN_USERNAME} / {DEFAULT_ADMIN_PASSWORD}. "
+            f"Created the default admin: {email} / {DEFAULT_ADMIN_PASSWORD}. "
             "Sign in and choose a new password; nothing else works for this account until you do."))
+
+    def warn_accounts_without_email(self):
+        names = list(AppUser.objects.filter(email__isnull=True).values_list("username", flat=True))
+        if names:
+            self.stdout.write(self.style.WARNING(
+                f"These accounts have no email and can't sign in until one is added (Django Admin): {', '.join(names)}"))

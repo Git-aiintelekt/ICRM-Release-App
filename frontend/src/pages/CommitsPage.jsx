@@ -180,9 +180,8 @@ function CommitsPage({ search = '' }) {
     <div className="page">
       <section className="page-hero page-hero-split">
         <div className="hero-text">
-          <p className="eyebrow">Engineering</p>
           <h1>Commits &amp; pull requests</h1>
-          <p className="page-lede">Recent Bitbucket activity, linked to Jira tickets by the keys in commit messages.</p>
+          <p className="page-lede">Recent Bitbucket and GitHub activity, linked to Jira tickets by the keys in commit messages.</p>
         </div>
         {status.data && (
           <HeroStats
@@ -194,7 +193,7 @@ function CommitsPage({ search = '' }) {
         )}
       </section>
 
-      <div className="tabs" role="tablist" aria-label="Bitbucket activity">
+      <div className="tabs" role="tablist" aria-label="Repository activity">
         {[
           ['commits', 'Commits'],
           ['pullrequests', 'Pull requests'],
@@ -214,14 +213,14 @@ function CommitsPage({ search = '' }) {
 
       <ApiState state={status} service="bitbucket" loadingText="Loading…">
         {(data) =>
-          !data.bitbucket.configured ? (
+          !data.bitbucket.configured && !data.github?.configured ? (
             <NotConfigured
               service="bitbucket"
-              message={`Bitbucket is not configured. Missing: ${data.bitbucket.missingSettings.join(', ')}.`}
+              message={`Neither Bitbucket nor GitHub is configured. Bitbucket is missing: ${data.bitbucket.missingSettings.join(', ')}; GitHub needs a token.`}
             />
           ) : !slug ? (
             <p className="status-text">
-              No repositories are linked to {data.product.label} yet. An admin adds them on the Bitbucket page.
+              No repositories are linked to {data.product.label} yet. An admin adds them on the Repositories page.
             </p>
           ) : (
             <>

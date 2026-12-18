@@ -1,4 +1,4 @@
-"""Release notes drafted from Bitbucket release branches and Jira.
+"""Release notes drafted from release branches (Bitbucket or GitHub, through repos.Client) and Jira.
 
 A version is a branch named release/icrm_release_<version>_<date>, e.g. release/icrm_release_10_9_0_18122025 is
 version 10.9.0 started on 18 Dec 2025 (DDMMYYYY; older branches use DDMMYY). Its changes are the commits on that
@@ -13,11 +13,13 @@ import re
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 
-from releases.models import Category, ReleaseVersion
+from django.conf import settings
+
+from releases.models import Category, Product, ReleaseVersion
 from releases.services.release_categorizer import categorize
 
-from . import bitbucket_client, cache
-from .bitbucket_client import SERVICE as BITBUCKET, BitbucketClient, extract_jira_keys
+from . import bitbucket_client, cache, client_rules, repos
+from .bitbucket_client import MAX_COMMIT_PAGES, extract_jira_keys
 from .http import BadQuery
 from .jira_client import ISSUE_KEY_RE, JiraClient
 from .models import BRANCH, IntegrationScope
@@ -26,9 +28,6 @@ RELEASE_PREFIX = "release/"
 # icrm_release_10_9_0_18122025, optionally under release/. Copies with anything before or after (backups,
 # personal copies, hotfix/...) don't match.
 BRANCH_RE = re.compile(r"^(?P<prefix>release/)?icrm_release_(?P<version>\d+(?:_\d+)*)_(?P<date>\d{8}|\d{6})$")
-BRANCH_PAGES = 10            # 100 matching branches per page
-MAX_COMMIT_PAGES = 50        # 100 commits per page
-PARALLEL_PAGES = 8
 # The release tables are MySQL utf8 (3 bytes): characters outside it, such as emoji, can't be stored.
 OUTSIDE_UTF8MB3 = re.compile("[\U00010000-\U0010FFFF]")
 TITLE_MAX, DESCRIPTION_MAX = 500, 1000
@@ -55,19 +54,41 @@ def parse_branch(name: str) -> dict | None:
             "release": bool(match["prefix"])}
 
 
-def _release_branches(client: BitbucketClient, slug: str) -> list[dict]:
+# The version and start date anywhere in a branch name (citi_icrm_release_10_9_0_18122025_jan826): a guess for
+# branches picked by hand, which don't follow the naming exactly.
+VERSION_IN_NAME = re.compile(r"icrm_release_(?P<version>\d+(?:_\d+)*)_(?P<date>\d{8}|\d{6})(?!\d)")
+
+
+def guess_branch(name: str) -> dict | None:
+    """The version (and start date) in a client's or hotfix branch's name, like parse_branch, or None."""
+    match = VERSION_IN_NAME.search(name)
+    return parse_branch(f"icrm_release_{match['version']}_{match['date']}") if match else None
+
+
+def find_branches(product, text: str) -> list[dict]:
+    """Branches of the product's repositories whose name contains `text` (for drafting from any branch, e.g. a
+    client's citi_icrm_release_…): [{repository, branch, version, date, previousBranch}], each with a guess of its
+    version and the previous version's release branch to compare it with."""
+    client = repos.Client()
+    found = []
+    for slug in release_repositories(product):
+        by_version = None
+        for name in sorted(client.release_branch_names(slug, text))[:100]:
+            guess = guess_branch(name)
+            previous = None
+            if guess:
+                by_version = by_version if by_version is not None else _by_version(_release_branches(client, slug))
+                older = [p for p in by_version if p < guess["parts"]]
+                previous = by_version[max(older)]["branch"] if older else None
+            found.append({"repository": slug, "branch": name, "version": guess["version"] if guess else None,
+                          "date": guess["date"].isoformat() if guess and guess["date"] else None,
+                          "previousBranch": previous})
+    return found
+
+
+def _release_branches(client: repos.Client, slug: str) -> list[dict]:
     """Every icrm_release_* branch of the repository that follows the naming exactly, plain or under release/."""
-    def fetch():
-        names, page = [], 1
-        while page <= BRANCH_PAGES:
-            data = client._call(f"{client._repo(slug)}/refs/branches",
-                                {"q": 'name ~ "icrm_release_"', "pagelen": 100, "page": page})
-            names += [b.get("name") for b in data.get("values") or []]
-            if not data.get("next"):
-                break
-            page += 1
-        return names
-    found = [parse_branch(n) for n in cache.cached(BITBUCKET, "release-branches", [slug], fetch)]
+    found = [parse_branch(n or "") for n in client.release_branch_names(slug, "icrm_release_")]
     return [b for b in found if b]
 
 
@@ -79,7 +100,7 @@ def _by_version(branches: list[dict]) -> dict[tuple, dict]:
     return chosen
 
 
-def previous_branches(client: BitbucketClient, slug: str, branches) -> list[str]:
+def previous_branches(client: repos.Client, slug: str, branches) -> list[str]:
     """For the release branches among `branches`: the previous version's branch of each, except those listed too.
     Excluding them leaves only the commits of these versions (10.9.0 and 10.8.5 together: everything since 10.8.4)."""
     parsed = [b for b in map(parse_branch, branches) if b]
@@ -95,11 +116,20 @@ def previous_branches(client: BitbucketClient, slug: str, branches) -> list[str]
     return previous
 
 
+def release_repositories(product) -> list[str]:
+    """The repositories whose release/ branches are the product's versions. A client without repositories of its own
+    builds from its product's (iCRM's clients share iCRM's repository and branches; client_rules.py picks its issues)."""
+    own = bitbucket_client.repositories(product)
+    if own or getattr(product, "parent_id", None) is None:
+        return own
+    return bitbucket_client.repositories(product.parent)
+
+
 def published_branches(product, scope_branches: dict[str, list[str]]) -> list[dict]:
     """The product's published releases whose release/ branch, in one of its repositories, is in the scope:
     [{version, branches: [{repository, branch}]}]."""
     found: dict[str, list[dict]] = {}
-    slugs = bitbucket_client.repositories(product)
+    slugs = release_repositories(product)
     for slug, names in scope_branches.items():
         if slug not in slugs:
             continue
@@ -112,13 +142,13 @@ def published_branches(product, scope_branches: dict[str, list[str]]) -> list[di
 
 
 def link_branches(product, version: str, branches: list[dict], user) -> list[str]:
-    """After a drafted version is published: limit the Bitbucket, Commits & Pull Requests and Dashboard screens to its
+    """After a drafted version is published: limit the Repositories, Commits & Pull Requests and Dashboard screens to its
     release branches (scope entries, as if an admin had added them). Returns "repository:branch" of those added."""
     added = []
     for entry in branches:
         slug, name = entry.get("repository"), entry.get("branch")
         branch = parse_branch(name or "")
-        if slug not in bitbucket_client.repositories(product) or not branch or not branch["release"]                 or branch["version"] != version:
+        if slug not in release_repositories(product) or not branch or not branch["release"]                 or branch["version"] != version:
             continue
         _, created = IntegrationScope.objects.get_or_create(kind=BRANCH, repository=slug, value=name,
                                                             defaults={"added_by": user})
@@ -130,8 +160,11 @@ def link_branches(product, version: str, branches: list[dict], user) -> list[str
 
 
 def unlink_version(product, version: str) -> list[str]:
-    """When a release is deleted, its release branches (in the product's repositories) leave the scope again."""
-    slugs = bitbucket_client.repositories(product)
+    """When a release is deleted, its release branches (in the product's repositories) leave the scope again, unless
+    another product or client with the same repository (iCRM and its clients share one) still has that version."""
+    others = Product.objects.select_related("parent").filter(releases__version=version).exclude(pk=product.id)
+    shared = {slug for other in others for slug in release_repositories(other)}
+    slugs = [s for s in release_repositories(product) if s not in shared]
     rows = [r for r in IntegrationScope.objects.filter(kind=BRANCH, repository__in=slugs)
             if (b := parse_branch(r.value)) and b["release"] and b["version"] == version]
     for row in rows:
@@ -144,9 +177,9 @@ def unlink_version(product, version: str) -> list[str]:
 def versions(product) -> list[dict]:
     """The versions that have a release/ branch in the product's repositories, newest first, with what each one is
     compared against."""
-    client = BitbucketClient()
+    client = repos.Client()
     found: dict[tuple, dict] = {}
-    for slug in bitbucket_client.repositories(product):
+    for slug in release_repositories(product):
         by_version = _by_version(_release_branches(client, slug))
         for parts, branch in by_version.items():
             if not branch["release"]:
@@ -162,32 +195,14 @@ def versions(product) -> list[dict]:
             for _, v in sorted(found.items(), reverse=True)]
 
 
-def _commits(client: BitbucketClient, slug: str, branch: str, previous: str | None) -> tuple[list[str], bool]:
+def _commits(client: repos.Client, slug: str, branch: str, previous: str | None) -> tuple[list[str], bool]:
     """Messages of the commits on `branch` that aren't on `previous` (newest first), and whether the page limit cut
-    the list short. Pages are read PARALLEL_PAGES at a time, and only the message of each commit is asked for."""
-    params = {"include": branch, **({"exclude": previous} if previous else {}), "pagelen": 100,
-              "fields": "next,values.message"}
-    path = f"{client._repo(slug)}/commits"
-
-    def page(number):
-        return client._call(path, {**params, "page": number})
-
-    def fetch():
-        messages, start = [], 1
-        with ThreadPoolExecutor(max_workers=PARALLEL_PAGES) as pool:
-            while start <= MAX_COMMIT_PAGES:
-                numbers = range(start, min(start + PARALLEL_PAGES, MAX_COMMIT_PAGES + 1))
-                for data in pool.map(page, numbers):
-                    messages += [c.get("message") or "" for c in data.get("values") or []]
-                    if not data.get("next"):
-                        return {"messages": messages, "cut": False}
-                start += PARALLEL_PAGES
-        return {"messages": messages, "cut": True}
-    result = cache.cached(BITBUCKET, "version-commits", [slug, params], fetch)
+    the list short."""
+    result = client.version_commit_messages(slug, branch, previous)
     return result["messages"], result["cut"]
 
 
-def commit_keys(client: BitbucketClient, repositories: list[dict]) -> tuple[list[str], int, list[str]]:
+def commit_keys(client: repos.Client, repositories: list[dict]) -> tuple[list[str], int, list[str]]:
     """The Jira keys mentioned in each repository's version commits ({repository, branch, previousBranch}), in the
     order first seen: (keys, number of commits read, repositories whose commit list was cut short)."""
     keys, seen, count, cut_repos = [], set(), 0, []
@@ -205,12 +220,12 @@ def commit_keys(client: BitbucketClient, repositories: list[dict]) -> tuple[list
     return keys, count, cut_repos
 
 
-def branch_repositories(client: BitbucketClient, branches: list[dict]) -> list[dict]:
+def branch_repositories(client: repos.Client, branches: list[dict]) -> list[dict]:
     """[{repository, branch}] of release branches -> the same with previousBranch, the previous version's branch in
     that repository (as versions() pairs them), so commit_keys reads only this version's commits."""
     def pair(b):
         return {**b, "previousBranch": next(iter(previous_branches(client, b["repository"], [b["branch"]])), None)}
-    with ThreadPoolExecutor(max_workers=4) as pool:  # each repository's branch list is one Bitbucket read
+    with ThreadPoolExecutor(max_workers=4) as pool:  # each repository's branch list is one read
         return list(pool.map(pair, branches))
 
 
@@ -250,15 +265,16 @@ def category_for(issue_type: str, labels, summary: str) -> str:
     return categorize(summary or "")
 
 
-def _jira_issues(keys: list[str]) -> dict[str, dict]:
+def _jira_issues(keys: list[str], source_field: str | None = None) -> dict[str, dict]:
+    """{key: issue} from Jira. source_field (the Source Client field's id): also read it, as sourceClients."""
     client = JiraClient()
+    fields = ["summary", "description", "issuetype", "labels", "status"] + ([source_field] if source_field else [])
 
     def fetch():
         found = {}
         for start in range(0, len(keys), 100):
             data = client._call("POST", "/rest/api/3/issue/bulkfetch", body={
-                "issueIdsOrKeys": keys[start:start + 100],
-                "fields": ["summary", "description", "issuetype", "labels", "status"],
+                "issueIdsOrKeys": keys[start:start + 100], "fields": fields,
             }) or {}
             for raw in data.get("issues") or []:
                 f = raw.get("fields") or {}
@@ -269,24 +285,64 @@ def _jira_issues(keys: list[str]) -> dict[str, dict]:
                     "issueType": (f.get("issuetype") or {}).get("name"),
                     "labels": f.get("labels") or [],
                     "done": (status.get("statusCategory") or {}).get("key") == "done",
+                    "sourceClients": client_rules.field_texts(f.get(source_field)) if source_field else [],
                 }
         return found
-    return cache.cached("Jira", "release-issues", keys, fetch)
+    return cache.cached("Jira", "release-issues", [source_field, *keys], fetch)
 
 
-def generate(product, version: str) -> dict:
-    """A draft release of the product's `version`, in the upload preview's shape."""
-    entry = next((v for v in versions(product) if v["version"] == version), None)
+def client_issues(product, keys: list[str]) -> tuple[dict, dict, list[str], list[str]]:
+    """Jira's details of the keys, filtered by the client's rules (client_rules.py), if it has any:
+    (issues, rules, the keys kept, warnings)."""
+    rules = client_rules.rules_for(product)
+    active = client_rules.is_active(rules)
+    field = None
+    warnings = []
+    if active and client_rules.needs_source_field(rules):
+        field = client_rules.source_field_id()
+        if field is None:
+            warnings.append(f"Jira has no field named \"{settings.JIRA_SOURCE_CLIENT_FIELD}\", so the "
+                            f"{settings.JIRA_SOURCE_CLIENT_FIELD} rules of {product.label} matched nothing "
+                            "(set JIRA_SOURCE_CLIENT_FIELD to the field's name or id).")
+    issues = _jira_issues(sorted(keys), field) if keys else {}
+    if not active:
+        return issues, rules, keys, warnings
+    kept = [k for k in keys if client_rules.matches(k, issues.get(k), rules)]
+    return issues, rules, kept, warnings
+
+
+def chosen_entry(product, version: str, chosen: list[dict]) -> dict:
+    """A version entry (as versions() gives) for branches an admin picked: [{repository, branch, previousBranch}]."""
+    slugs = release_repositories(product)
+    wrong = [c["repository"] for c in chosen if c["repository"] not in slugs]
+    if wrong:
+        raise BadQuery(f"{', '.join(wrong)} is not a repository of {product.label}.")
+    guess = next((g for g in (guess_branch(c["branch"]) for c in chosen) if g), None)
+    published = ReleaseVersion.objects.filter(product_id=product.id, version=version).exists()
+    return {"version": version, "date": guess["date"].isoformat() if guess and guess["date"] else None,
+            "published": published,
+            "repositories": [{"repository": c["repository"], "branch": c["branch"],
+                              "previousBranch": c.get("previousBranch") or None, "previousVersion": None} for c in chosen]}
+
+
+def generate(product, version: str, chosen: list[dict] | None = None) -> dict:
+    """A draft release of the product's `version`, in the upload preview's shape: from its release/ branches, or
+    from `chosen` branches ([{repository, branch, previousBranch}]) an admin picked."""
+    if chosen:
+        entry = chosen_entry(product, version, chosen)
+    else:
+        entry = next((v for v in versions(product) if v["version"] == version), None)
     if entry is None:
         raise BadQuery(f"No release/ branch for version {version} was found in the repositories of {product.label}.")
-    keys, commit_count, cut_repos = commit_keys(BitbucketClient(), entry["repositories"])
+    keys, commit_count, cut_repos = commit_keys(repos.Client(), entry["repositories"])
     warnings = [f"{slug}: only the newest {MAX_COMMIT_PAGES * 100} commits were read." for slug in cut_repos]
     for repo in entry["repositories"]:
         if not repo["previousBranch"]:
             warnings.append(f"{repo['repository']}: no earlier version branch to compare with, so every commit on "
                             f"{repo['branch']} was read.")
 
-    issues = _jira_issues(sorted(keys)) if keys else {}
+    issues, rules, kept, rule_warnings = client_issues(product, keys)
+    warnings += rule_warnings
     missing = [k for k in keys if k not in issues]
     if missing:
         warnings.append(f"{len(missing)} Jira issue(s) mentioned in commits were not found or aren't visible to the "
@@ -298,9 +354,12 @@ def generate(product, version: str) -> dict:
                         "this release.")
     if not keys:
         warnings.append("No Jira keys were found in the commit messages.")
+    if client_rules.is_active(rules):
+        warnings.insert(0, f"Only {product.label}'s issues are kept: {len(kept)} of {len(keys)} "
+                           f"({client_rules.describe(rules)}).")
 
     items = []
-    for key in keys:
+    for key in kept:
         issue = issues.get(key)
         if issue is None:
             continue
@@ -313,7 +372,7 @@ def generate(product, version: str) -> dict:
     branches = ", ".join(f"{r['repository']}:{r['branch']}" for r in entry["repositories"])
     compared = ", ".join(f"{r['previousBranch']}" for r in entry["repositories"] if r["previousBranch"]) or "nothing"
     return {
-        "fileName": "Bitbucket " + ", ".join(sorted({r["branch"] for r in entry["repositories"]}))[:240],
+        "fileName": "Release branch " + ", ".join(sorted({r["branch"] for r in entry["repositories"]}))[:240],
         "version": version,
         "releaseDate": entry["date"],
         "status": "RELEASED",
@@ -327,5 +386,6 @@ def generate(product, version: str) -> dict:
         "warnings": [f"Read {commit_count} commits on {branches} that aren't on {compared}; "
                      f"{len(keys)} Jira issue(s) mentioned."] + warnings,
         "existingVersion": entry["published"],
-        "source": {"repositories": entry["repositories"], "commits": commit_count, "jiraIssues": len(keys)},
+        "source": {"repositories": entry["repositories"], "commits": commit_count, "jiraIssues": len(keys),
+                   "clientIssues": len(kept) if client_rules.is_active(rules) else None},
     }

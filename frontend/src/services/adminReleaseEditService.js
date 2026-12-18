@@ -68,3 +68,13 @@ export async function downloadReleaseNotes(releaseId) {
   link.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
+
+// The "Email / download" form: the selected product's or client's saved To / Cc addresses, and saved messages
+// (shared by every product). Each call returns the same {to, cc, templates}.
+export const getEmailSettings = () => apiFetch('/api/admin/email-settings');
+export const saveEmailContacts = (kind, emails) => apiFetch('/api/admin/email-contacts', { method: 'POST', json: { kind, emails } });
+export const removeEmailContact = (id) => apiFetch(`/api/admin/email-contacts/${id}`, { method: 'DELETE' });
+export const addEmailTemplate = (name, message) => apiFetch('/api/admin/email-templates', { method: 'POST', json: { name, message } });
+export const updateEmailTemplate = (id, name, message) =>
+  apiFetch(`/api/admin/email-templates/${id}`, { method: 'PUT', json: { name, message } });
+export const removeEmailTemplate = (id) => apiFetch(`/api/admin/email-templates/${id}`, { method: 'DELETE' });

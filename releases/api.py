@@ -31,14 +31,15 @@ from rest_framework.response import Response
 from audit import models as audit
 from audit.service import record
 from accounts.authentication import BearerTokenAuthentication
-from config.api import CamelCaseJSONParser, IsAdmin, IsSignedIn, NotFound, PublicReadThrottle, bad_request, not_found
+from config.api import (AiThrottle, CamelCaseJSONParser, IsAdmin, IsSignedIn, NotFound, PublicReadThrottle, bad_request,
+                        not_found)
 from config.mail import delivery_mode
 from integrations import release_generator, release_sync
 
 from . import products
-from .models import CATEGORY_ORDER, Category, Product, ReleaseImage, ReleaseItem, ReleaseUpload, ReleaseVersion, Status
+from .models import CATEGORY_ORDER, Category, EmailContact, EmailTemplate, Product, ReleaseImage, ReleaseItem, ReleaseUpload, ReleaseVersion, Status
 from .models import new_public_key as new_key
-from .services import image_store, release_email
+from .services import ai_assistant, image_store, release_email
 from .services.csv_parser import CsvParseError, parse_csv
 from .services.docx_parser import MAX_BYTES, DocxParseError, parse_docx
 from .services.latest import refresh_latest
@@ -722,3 +723,188 @@ def new_public_key(request, product_id):
     product.save(update_fields=["public_key"])
     record(request, audit.PRODUCT_CHANGE, request.user, target=product.label, details="new public link")
     return Response(products.product_json(product, admin=True))
+
+
+# ---- The "Email / download" form: saved To / Cc addresses per product or client, and saved messages (admins) ----
+
+MAX_CONTACTS = 200
+
+
+def _email_settings_json(product: Product) -> dict:
+    contacts = EmailContact.objects.filter(product=product)
+    return {
+        "to": [{"id": c.id, "email": c.email} for c in contacts if c.kind == EmailContact.TO],
+        "cc": [{"id": c.id, "email": c.email} for c in contacts if c.kind == EmailContact.CC],
+        "templates": [{"id": t.id, "name": t.name, "message": t.message} for t in EmailTemplate.objects.all()],
+    }
+
+
+class EmailContactSerializer(serializers.Serializer):
+    kind = serializers.ChoiceField(choices=["to", "cc"])
+    emails = serializers.ListField(child=serializers.EmailField(max_length=191), min_length=1, max_length=MAX_RECIPIENTS)
+
+
+class EmailTemplateSerializer(serializers.Serializer):
+    name = serializers.CharField(max_length=100)
+    message = serializers.CharField(max_length=2000)
+
+    def validate_name(self, value):
+        value = value.strip()
+        if not value:
+            raise serializers.ValidationError("Give the message a name.")
+        return value
+
+
+@api_view(["GET"])
+@permission_classes([IsAdmin])
+def email_settings(request):
+    """The selected product's or client's saved addresses, and every saved message."""
+    return Response(_email_settings_json(products.from_request(request)))
+
+
+@api_view(["POST"])
+@permission_classes([IsAdmin])
+@parser_classes([CamelCaseJSONParser])
+def email_contact_add(request):
+    """Save addresses as the selected product's or client's To or Cc (ones it has already are skipped)."""
+    product = products.from_request(request)
+    body = _valid(EmailContactSerializer, request)
+    kind = EmailContact.TO if body["kind"] == "to" else EmailContact.CC
+    have = set(EmailContact.objects.filter(product=product, kind=kind).values_list("email", flat=True))
+    new = [e for e in dict.fromkeys(e.lower() for e in body["emails"]) if e not in have]
+    if len(have) + len(new) > MAX_CONTACTS:
+        raise bad_request(f"A product or client keeps at most {MAX_CONTACTS} {body['kind'].title()} addresses.")
+    EmailContact.objects.bulk_create([EmailContact(product=product, kind=kind, email=e) for e in new])
+    if new:
+        record(request, audit.PRODUCT_CHANGE, request.user, target=product.label,
+               details=f"saved {body['kind'].title()} addresses: {', '.join(new)}"[:1000])
+    return Response(_email_settings_json(product), status=status.HTTP_201_CREATED)
+
+
+@api_view(["DELETE"])
+@permission_classes([IsAdmin])
+def email_contact_remove(request, contact_id):
+    product = products.from_request(request)
+    contact = EmailContact.objects.filter(pk=contact_id, product=product).first()
+    if contact is None:
+        raise not_found("That address isn't saved for this product.")
+    contact.delete()
+    record(request, audit.PRODUCT_CHANGE, request.user, target=product.label,
+           details=f"removed {contact.kind.title()} address {contact.email}")
+    return Response(_email_settings_json(product))
+
+
+@api_view(["POST"])
+@permission_classes([IsAdmin])
+@parser_classes([CamelCaseJSONParser])
+def email_template_add(request):
+    body = _valid(EmailTemplateSerializer, request)
+    if EmailTemplate.objects.filter(name__iexact=body["name"]).exists():
+        raise bad_request(f"A message named {body['name']} exists already: pick another name, or update that one.")
+    EmailTemplate.objects.create(name=body["name"], message=body["message"], updated_by=request.user)
+    record(request, audit.PRODUCT_CHANGE, request.user, target="Saved email messages", details=f"added {body['name']}")
+    return Response(_email_settings_json(products.from_request(request)), status=status.HTTP_201_CREATED)
+
+
+@api_view(["PUT", "DELETE"])
+@permission_classes([IsAdmin])
+@parser_classes([CamelCaseJSONParser])
+def email_template_change(request, template_id):
+    template = EmailTemplate.objects.filter(pk=template_id).first()
+    if template is None:
+        raise not_found("No such saved message.")
+    if request.method == "DELETE":
+        template.delete()
+        done = f"removed {template.name}"
+    else:
+        body = _valid(EmailTemplateSerializer, request)
+        if EmailTemplate.objects.filter(name__iexact=body["name"]).exclude(pk=template.pk).exists():
+            raise bad_request(f"A message named {body['name']} exists already.")
+        template.name, template.message = body["name"], body["message"]
+        template.updated_at, template.updated_by = timezone.now(), request.user
+        template.save()
+        done = f"updated {template.name}"
+    record(request, audit.PRODUCT_CHANGE, request.user, target="Saved email messages", details=done)
+    return Response(_email_settings_json(products.from_request(request)))
+
+
+# ---- AI (Claude): the Release assistant, and writing help for admins (services/ai_assistant.py) ----
+
+def _ai_failed(exc: ai_assistant.AiUnavailable) -> Response:
+    return Response({"detail": str(exc)}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
+
+
+class ChatTurnSerializer(serializers.Serializer):
+    role = serializers.ChoiceField(choices=["user", "assistant"])
+    content = serializers.CharField(max_length=8000)
+
+
+class ChatSerializer(serializers.Serializer):
+    question = serializers.CharField(max_length=2000)
+    history = ChatTurnSerializer(many=True, required=False, default=list, max_length=40)
+
+
+@api_view(["POST"])
+@permission_classes([IsSignedIn])
+@throttle_classes([AiThrottle])
+def ai_chat(request):
+    """The Release assistant: answers about the selected product's or client's release notes (the X-Product)."""
+    body = _valid(ChatSerializer, request)
+    product = products.from_request(request)
+    try:
+        result = ai_assistant.chat(product.label, all_releases_json(product), body["history"], body["question"].strip())
+    except ai_assistant.AiUnavailable as exc:
+        return _ai_failed(exc)
+    return Response(result)
+
+
+class DraftItemSerializer(serializers.Serializer):
+    category = serializers.ChoiceField(choices=Category.values)
+    title = serializers.CharField(max_length=500)
+    description = serializers.CharField(max_length=4000, required=False, allow_blank=True, allow_null=True)
+
+
+class SummarySerializer(serializers.Serializer):
+    """releaseId (a published version), or version + items (a draft in the review, not saved yet)."""
+    release_id = serializers.IntegerField(required=False)
+    version = serializers.CharField(max_length=50, required=False)
+    items = DraftItemSerializer(many=True, required=False, max_length=2000)
+
+
+@api_view(["POST"])
+@permission_classes([IsAdmin])
+@throttle_classes([AiThrottle])
+def ai_release_summary(request):
+    body = _valid(SummarySerializer, request)
+    product = products.from_request(request)
+    if body.get("release_id"):
+        release = _release_or_404(pk=body["release_id"])
+    elif body.get("version") and body.get("items"):
+        release = {"productName": product.label, "version": body["version"], "releaseDate": "", "status": "RELEASED",
+                   "items": [{**i, "jiraId": None} for i in body["items"]]}
+    else:
+        raise bad_request("Give releaseId, or version and items.")
+    try:
+        return Response(ai_assistant.release_summary(release["productName"], release))
+    except ai_assistant.AiUnavailable as exc:
+        return _ai_failed(exc)
+
+
+class EmailMessageSerializer(serializers.Serializer):
+    release_id = serializers.IntegerField()
+    instructions = serializers.CharField(max_length=500, required=False, allow_blank=True, default="")
+
+
+@api_view(["POST"])
+@permission_classes([IsAdmin])
+@throttle_classes([AiThrottle])
+def ai_email_message(request):
+    body = _valid(EmailMessageSerializer, request)
+    release = _release_or_404(pk=body["release_id"])
+    user = request.user
+    try:
+        message = ai_assistant.email_message(release["productName"], release,
+                                             getattr(user, "display_name", None) or user.username, body["instructions"])
+    except ai_assistant.AiUnavailable as exc:
+        return _ai_failed(exc)
+    return Response({"message": message})

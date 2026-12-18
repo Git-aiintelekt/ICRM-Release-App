@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { downloadAuditLogCsv, getAuditLog, getUsers, updateUserAccess } from '../services/adminSettingsService';
 import IntegrationsTab from '../components/IntegrationsTab';
+import MenuTab from '../components/MenuTab';
 import ProductsTab from '../components/ProductsTab';
 import { Spinner } from '../components/Spinner';
 import { useLocation } from '../lib/router';
@@ -364,6 +365,7 @@ const TABS = [
   { id: 'audit', label: 'Audit log' },
   { id: 'products', label: 'Products' },
   { id: 'integrations', label: 'Integrations' },
+  { id: 'menu', label: 'Menu' },
 ];
 const TAB_IDS = TABS.map((item) => item.id);
 
@@ -387,11 +389,10 @@ function SettingsPage() {
   return (
     <div className="page settings-page">
       <section className="page-hero">
-        <p className="eyebrow">Admin</p>
         <h1>Settings</h1>
         <p className="page-lede">
-          Choose which signed-in users can see Jira issues, review who signed in and what they opened, and check the Jira and
-          Bitbucket connections.
+          Choose which signed-in users can see Jira issues, review who signed in and what they opened, check the Jira,
+          Bitbucket and GitHub connections, and choose which pages the left menu shows.
         </p>
       </section>
 
@@ -417,6 +418,7 @@ function SettingsPage() {
         {tab === 'audit' && <AuditTab />}
         {tab === 'products' && <ProductsTab />}
         {tab === 'integrations' && <IntegrationsTab />}
+        {tab === 'menu' && <MenuTab />}
       </div>
     </div>
   );

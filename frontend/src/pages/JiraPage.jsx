@@ -97,7 +97,6 @@ function JiraPage({ search = '' }) {
     <div className="page">
       <section className="page-hero page-hero-split">
         <div className="hero-text">
-          <p className="eyebrow">Engineering</p>
           <h1>Jira tickets</h1>
           <p className="page-lede">
             Live tickets from Jira (projects {status.data?.jira.projectKeys?.join(', ') || '…'})

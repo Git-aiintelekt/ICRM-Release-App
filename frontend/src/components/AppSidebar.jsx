@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useAuth } from '../context/AuthContext';
-import { ADMIN_LINKS, NAV_ITEMS, SHOW_ADMIN_LINKS, isActive } from '../lib/navigation';
-import { Link } from '../lib/router';
+import { ADMIN_LINKS, SHOW_ADMIN_LINKS, isActive, visibleNavItems } from '../lib/navigation';
+import { Link, navigate } from '../lib/router';
 
 // 24x24 outline icons (stroke = currentColor).
 const ICONS = {
@@ -15,6 +15,8 @@ const ICONS = {
   settings: 'M12 9a3 3 0 1 1 0 6 3 3 0 0 1 0-6zM19 12l2-1-1-3-2 .3-1.5-1.5L17 5l-3-1-1 2h-2l-1-2-3 1 .5 2.3L6 8.8 4 8.5 3 11.5l2 .5v2l-2 .5 1 3 2-.3 1.5 1.5L7 21l3 1 1-2h2l1 2 3-1-.5-2.3 1.5-1.5 2 .3 1-3-2-.5z',
   external: 'M14 4h6v6M20 4l-9 9M18 14v6H4V6h6',
   collapse: 'M15 6l-6 6 6 6',
+  user: 'M12 4a4 4 0 1 1 0 8 4 4 0 0 1 0-8zM4 21c0-4 3.6-6 8-6s8 2 8 6',
+  signout: 'M15 4h4v16h-4M10 8l-4 4 4 4M6 12h11',
   expand: 'M9 6l6 6-6 6',
 };
 
@@ -40,8 +42,8 @@ function readCollapsed() {
 // Left navigation: on wide screens always shown, full or collapsed to icons; on narrow ones a drawer opened from
 // the header's menu button (never collapsed there).
 function AppSidebar({ pathname, open, onClose }) {
-  const { user, checking } = useAuth();
-  const items = NAV_ITEMS.filter((item) => item.show(user));
+  const { user, checking, logout } = useAuth();
+  const items = visibleNavItems(user);
   const [collapsed, setCollapsed] = useState(readCollapsed);
 
   const toggleCollapsed = () => {
@@ -109,8 +111,31 @@ function AppSidebar({ pathname, open, onClose }) {
               </ul>
             </>
           )}
-          {!user && !checking && <p className="app-sidebar-note">Sign in to see Jira, Bitbucket and admin pages you have access to.</p>}
+          {!user && !checking && <p className="app-sidebar-note">Sign in to see Jira, repository and admin pages you have access to.</p>}
         </nav>
+        {user && (
+          <div className="app-sidebar-account">
+            <p className="app-sidebar-user" title={user.email ?? user.username}>
+              <Icon name="user" />
+              <span>
+                <span className="app-sidebar-user-name">{user.displayName || user.username}</span>
+                {user.isAdmin && <span className="role-badge">Admin</span>}
+              </span>
+            </p>
+            <button
+              type="button"
+              className="app-sidebar-link app-sidebar-button"
+              title={collapsed ? 'Sign out' : undefined}
+              onClick={() => {
+                logout();
+                navigate('/');
+              }}
+            >
+              <Icon name="signout" />
+              <span>Sign out</span>
+            </button>
+          </div>
+        )}
       </aside>
     </>
   );

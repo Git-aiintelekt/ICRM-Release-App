@@ -26,6 +26,8 @@ TEST_SETTINGS = {
     "BITBUCKET_EMAIL": "bot@example.test",
     "BITBUCKET_API_TOKEN": "bb-secret-token-456",
     "BITBUCKET_ACCESS_TOKEN": "",
+    "GITHUB_API_URL": "https://gh.test",
+    "GITHUB_TOKEN": "",
     "INTEGRATION_CACHE_SECONDS": 300,
     "INTEGRATION_TIMEOUT_SECONDS": 5,
 }

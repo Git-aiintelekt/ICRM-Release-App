@@ -3,14 +3,14 @@ from django.contrib.auth.backends import ModelBackend
 from .models import AppUser
 
 
-class EmailOrUsernameBackend(ModelBackend):
-    """Sign in with email; accounts without one (e.g. "releasemanager") use their username."""
+class EmailBackend(ModelBackend):
+    """Sign in with the account's email address (also in Django Admin, whose form calls it "username")."""
 
     def authenticate(self, request, username=None, password=None, **kwargs):
-        identifier = (username or kwargs.get("email") or "").strip().lower()
-        if not identifier or password is None:
+        email = (username or kwargs.get("email") or "").strip().lower()
+        if not email or password is None:
             return None
-        user = AppUser.objects.filter(email=identifier).first() or AppUser.objects.filter(username=identifier).first()
+        user = AppUser.objects.filter(email=email).first()
         if user is None:
             AppUser().set_password(password)  # same work as a real check, so timing doesn't reveal accounts
             return None

@@ -1,14 +1,13 @@
 import { useAuth } from '../context/AuthContext';
-import { Link, navigate } from '../lib/router';
+import { Link } from '../lib/router';
 import ProductPicker from './ProductPicker';
-import ThemeMenu from './ThemeMenu';
 
 const LOGO_URL = `${import.meta.env.BASE_URL}favicon.ico`;
 
 // The page links live in the left sidebar (AppSidebar); on narrow screens the menu button opens it.
-// The public release notes page shows only the brand and the theme menu: no navigation, no sign-in.
+// The public release notes page shows only the brand: no navigation, no sign-in.
 function SiteHeader({ pathname, publicPage, menuOpen, onToggleMenu }) {
-  const { user, checking, logout, logoutEverywhere } = useAuth();
+  const { user, checking } = useAuth();
 
   if (publicPage) {
     return (
@@ -21,9 +20,6 @@ function SiteHeader({ pathname, publicPage, menuOpen, onToggleMenu }) {
             </span>
           </a>
           <div className="site-header-spacer" />
-          <div className="site-account">
-            <ThemeMenu />
-          </div>
         </div>
       </header>
     );
@@ -57,39 +53,8 @@ function SiteHeader({ pathname, publicPage, menuOpen, onToggleMenu }) {
         <div className="site-header-spacer" />
 
         <div className="site-account">
-          <ThemeMenu />
-          {checking ? null : user ? (
-            <>
-              <span className="account-name" title={user.email ?? user.username}>
-                {user.displayName || user.username}
-                {user.isAdmin && <span className="role-badge">Admin</span>}
-              </span>
-              <button
-                type="button"
-                className="button button-ghost"
-                onClick={() => {
-                  logout();
-                  navigate('/');
-                }}
-              >
-                Sign out
-              </button>
-              <button
-                type="button"
-                className="button button-ghost"
-                title="End your sign-in on every device, e.g. after losing a laptop"
-                onClick={() => {
-                  if (window.confirm('Sign out on every device, including this one?')) {
-                    logoutEverywhere()
-                      .then(() => navigate('/'))
-                      .catch((err) => window.alert(err.message));
-                  }
-                }}
-              >
-                Sign out everywhere
-              </button>
-            </>
-          ) : (
+          {/* Signed in: the account name and the sign-out buttons are at the bottom of the left navigation. */}
+          {!checking && !user && (
             <Link to={`/login?next=${encodeURIComponent(pathname)}`} className="button button-primary">
               Sign in
             </Link>

@@ -21,7 +21,7 @@ from config.api import (IsAdmin, IsSignedIn, LoginThrottle, PasswordResetThrottl
                         not_found)
 from config.mail import delivery_mode
 
-from .backends import EmailOrUsernameBackend
+from .backends import EmailBackend
 from .models import ADMIN_GROUP_ID, JIRA_VIEWER_GROUP_ID, AppUser, AppUserSecurityGroup, PasswordChangeRequired
 from .tokens import create_reset_token, create_token, read_reset_token, revoke_all_tokens, revoke_token
 
@@ -41,17 +41,31 @@ def user_json(user: AppUser) -> dict:
         "canViewJira": bool(groups & {ADMIN_GROUP_ID, JIRA_VIEWER_GROUP_ID}),
         # True for the default admin until its password is changed: the app shows only the change form.
         "mustChangePassword": user.must_change_password,
+        # Left-menu pages an admin turned off for everyone (Settings → Menu).
+        "hiddenMenus": _hidden_menus(),
+        # The Release assistant and AI writing help show only once Claude is set up (releases/services/ai_assistant.py).
+        "aiEnabled": _ai_enabled(),
     }
+
+
+def _ai_enabled() -> bool:
+    from releases.services import ai_assistant  # releases imports accounts: imported here, not at the top
+    return ai_assistant.is_configured()
+
+
+def _hidden_menus() -> list[str]:
+    from integrations import scope  # integrations imports accounts: imported here, not at the top
+    return scope.hidden_menus()
 
 
 def _start_session(request, user: AppUser) -> dict:
     # The Django session lets the same person open Django Admin without signing in again.
-    django_login(request._request, user, backend="accounts.backends.EmailOrUsernameBackend")
+    django_login(request._request, user, backend="accounts.backends.EmailBackend")
     return {"token": create_token(user.id), "user": user_json(user)}
 
 
 class CredentialsSerializer(serializers.Serializer):
-    # Email for normal accounts; accounts without an email (e.g. "releasemanager") use their username.
+    # Every account signs in with its email address.
     email = serializers.CharField(min_length=1, max_length=191, trim_whitespace=False)
     password = serializers.CharField(min_length=1, max_length=200, trim_whitespace=False)
 
@@ -123,7 +137,7 @@ def _failures_key(identifier: str) -> str:
 
 
 def _find_user(identifier: str) -> AppUser | None:
-    return AppUser.objects.filter(email=identifier).first() or AppUser.objects.filter(username=identifier).first()
+    return AppUser.objects.filter(email=identifier).first()
 
 
 @api_view(["POST"])
@@ -138,7 +152,7 @@ def login(request):
         minutes = max(1, settings.LOGIN_LOCKOUT_SECONDS // 60)
         return Response({"detail": f"Too many failed sign-ins. Try again in {minutes} minutes, or reset your password."},
                         status=status.HTTP_429_TOO_MANY_REQUESTS)
-    user = EmailOrUsernameBackend().authenticate(request._request, username=identifier, password=body["password"])
+    user = EmailBackend().authenticate(request._request, username=identifier, password=body["password"])
     if user is None:
         # The window starts at the first failure; later failures don't extend it.
         if not cache.add(failures_key, 1, settings.LOGIN_LOCKOUT_SECONDS):

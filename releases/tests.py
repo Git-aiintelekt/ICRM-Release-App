@@ -501,3 +501,136 @@ class PublicKeyTests(SimpleTestCase):
         request = self.factory.post("/api/admin/products/2/public-key")
         force_authenticate(request, user=VIEWER)
         self.assertEqual(api.new_public_key(request, product_id=2).status_code, 403)
+
+
+class EmailSettingsTests(SimpleTestCase):
+    """Saved To / Cc addresses per product or client, and saved messages (the database is mocked)."""
+    factory = APIRequestFactory()
+
+    def setUp(self):
+        self.audit = mock.patch("releases.api.record").start()
+        self.product = FakeProduct(id=9, name="iCRM – Citi")
+        mock.patch("releases.api.products.from_request", return_value=self.product).start()
+        self.contacts = mock.patch("releases.api.EmailContact").start()
+        self.contacts.TO, self.contacts.CC = "TO", "CC"
+        self.contacts.objects.filter.return_value.__iter__.side_effect = lambda: iter([])  # no saved addresses
+        self.templates = mock.patch("releases.api.EmailTemplate").start()
+        self.templates.objects.all.return_value = []
+        self.addCleanup(mock.patch.stopall)
+
+    def call(self, view, user=ADMIN, *, method="post", data=None, **kwargs):
+        request = getattr(self.factory, method)("/api/x", data or {}, format="json" if method != "get" else None)
+        force_authenticate(request, user=user)
+        return view(request, **kwargs)
+
+    def test_typed_addresses_are_saved_for_the_selected_client_once(self):
+        self.contacts.objects.filter.return_value.values_list.return_value = ["ops@citi.test"]
+        response = self.call(api.email_contact_add, data={"kind": "cc", "emails": ["OPS@citi.test", "lead@citi.test", "lead@citi.test"]})
+        self.assertEqual(response.status_code, 201)
+        saved = self.contacts.objects.bulk_create.call_args.args[0]
+        self.assertEqual(len(saved), 1)
+        self.assertEqual(self.contacts.call_args.kwargs, {"product": self.product, "kind": "CC", "email": "lead@citi.test"})
+        self.assertEqual(self.call(api.email_contact_add, data={"kind": "to", "emails": ["not-an-address"]}).status_code, 400)
+        self.assertEqual(self.call(api.email_contact_add, data={"kind": "bcc", "emails": ["a@b.test"]}).status_code, 400)
+
+    def test_an_address_of_another_client_cannot_be_removed(self):
+        self.contacts.objects.filter.return_value.first.return_value = None
+        self.assertEqual(self.call(api.email_contact_remove, method="delete", contact_id=3).status_code, 404)
+        self.contacts.objects.filter.assert_any_call(pk=3, product=self.product)
+
+    def test_messages_have_unique_names(self):
+        self.templates.objects.filter.return_value.exists.return_value = True
+        self.assertEqual(self.call(api.email_template_add, data={"name": "Monthly", "message": "Hi"}).status_code, 400)
+        self.templates.objects.filter.return_value.exists.return_value = False
+        self.assertEqual(self.call(api.email_template_add, data={"name": " Monthly ", "message": "Hi"}).status_code, 201)
+        self.assertEqual(self.templates.objects.create.call_args.kwargs["name"], "Monthly")
+        self.assertEqual(self.call(api.email_template_add, data={"name": "x", "message": "y" * 2001}).status_code, 400)
+
+    def test_only_admins(self):
+        for view, kwargs in ((api.email_contact_add, {}), (api.email_template_add, {})):
+            self.assertEqual(self.call(view, VIEWER, data={}, **kwargs).status_code, 403)
+        self.assertEqual(self.call(api.email_settings, VIEWER, method="get").status_code, 403)
+
+
+def _reply(text, stop_reason="end_turn"):
+    usage = mock.Mock(input_tokens=10, cache_read_input_tokens=0, output_tokens=5)
+    return mock.Mock(content=[mock.Mock(type="text", text=text)], stop_reason=stop_reason, usage=usage, model="claude-opus-5-5")
+
+
+@override_settings(ANTHROPIC_API_KEY="sk-test", AI_MODEL="claude-opus-5-5", AI_USE_LOCAL_SIGN_IN=False)
+class AiAssistantTests(SimpleTestCase):
+    """Claude calls (the SDK client is mocked: nothing leaves the machine)."""
+    factory = APIRequestFactory()
+
+    def setUp(self):
+        mock.patch("integrations.credentials.stored", return_value={}).start()
+        self.client_ = mock.patch("releases.services.ai_assistant.anthropic.Anthropic").start().return_value
+        self.stream = self.client_.beta.messages.stream
+        self.stream.return_value.__enter__.return_value.get_final_message.return_value = _reply("**11.1** fixed it [CT-367].")
+        mock.patch("releases.api.products.from_request", return_value=FakeProduct()).start()
+        mock.patch("releases.api.all_releases_json", return_value=[RELEASE]).start()
+        self.addCleanup(mock.patch.stopall)
+
+    def call(self, view, user=ADMIN, data=None):
+        request = self.factory.post("/api/x", data or {}, format="json")
+        force_authenticate(request, user=user)
+        return view(request)
+
+    def test_chat_answers_from_the_release_notes_with_them_cached(self):
+        history = [{"role": "assistant", "content": "Hi!"}, {"role": "user", "content": "And 11.0?"},
+                   {"role": "assistant", "content": "Nothing."}]
+        response = self.call(api.ai_chat, VIEWER, {"question": "Which version fixed the login loop?", "history": history})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["answer"], "**11.1** fixed it [CT-367].")
+        kwargs = self.stream.call_args.kwargs
+        self.assertEqual(kwargs["model"], "claude-opus-5-5")
+        self.assertEqual(kwargs["fallbacks"], "default")
+        context = kwargs["system"][1]
+        self.assertEqual(context["cache_control"], {"type": "ephemeral"})
+        self.assertIn("[CT-367] Fix login loop", context["text"])
+        roles = [m["role"] for m in kwargs["messages"]]
+        self.assertEqual(roles, ["user", "assistant", "user"])  # the greeting before the first question is dropped
+        self.assertEqual(kwargs["messages"][-1]["content"], "Which version fixed the login loop?")
+
+    def test_refusals_and_a_wrong_key_are_explained(self):
+        self.stream.return_value.__enter__.return_value.get_final_message.return_value = _reply("", "refusal")
+        response = self.call(api.ai_chat, VIEWER, {"question": "x"})
+        self.assertEqual(response.status_code, 503)
+        self.assertIn("declined", response.data["detail"])
+        self.stream.side_effect = __import__("anthropic").AuthenticationError(
+            "bad key", response=mock.Mock(status_code=401, headers={}), body=None)
+        self.assertIn("API key was refused", self.call(api.ai_chat, VIEWER, {"question": "x"}).data["detail"])
+
+    @override_settings(ANTHROPIC_API_KEY="")
+    def test_without_a_key_nothing_is_sent(self):
+        response = self.call(api.ai_chat, VIEWER, {"question": "x"})
+        self.assertEqual(response.status_code, 503)
+        self.assertIn("not set up", response.data["detail"])
+        self.stream.assert_not_called()
+
+    def test_summary_of_a_draft_is_structured(self):
+        self.stream.return_value.__enter__.return_value.get_final_message.return_value = _reply(
+            '{"summary": "Faster exports.", "highlights": ["Bulk edit", " "]}')
+        draft = {"version": "12.0", "items": [{"category": "NEW_FEATURE", "title": "Bulk edit", "description": ""}]}
+        response = self.call(api.ai_release_summary, ADMIN, draft)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data, {"summary": "Faster exports.", "highlights": ["Bulk edit"]})
+        self.assertEqual(self.stream.call_args.kwargs["output_config"]["format"]["type"], "json_schema")
+        self.assertNotIn("CT-367", self.stream.call_args.kwargs["messages"][0]["content"])
+        self.assertEqual(self.call(api.ai_release_summary, VIEWER, draft).status_code, 403)
+        self.assertEqual(self.call(api.ai_release_summary, ADMIN, {"version": "12.0"}).status_code, 400)
+
+    def test_email_message_for_a_release(self):
+        mock.patch("releases.api.one_release_json", return_value=RELEASE).start()
+        self.stream.return_value.__enter__.return_value.get_final_message.return_value = _reply("Hello team, 11.1 is out.")
+        response = self.call(api.ai_email_message, ADMIN, {"releaseId": 5, "instructions": "Mention the webinar"})
+        self.assertEqual(response.data, {"message": "Hello team, 11.1 is out."})
+        self.assertIn("Mention the webinar", self.stream.call_args.kwargs["messages"][0]["content"])
+
+    def test_very_long_notes_leave_old_versions_out_and_say_so(self):
+        from releases.services import ai_assistant
+        old = {**RELEASE, "version": "1.0", "description": "x" * 2000}
+        with mock.patch.object(ai_assistant, "MAX_CONTEXT_CHARS", 1000):
+            text, left_out = ai_assistant._context("iCRM", [RELEASE, old])
+        self.assertEqual(left_out, ["1.0"])
+        self.assertIn("Not included (too long to send): versions 1.0", text)

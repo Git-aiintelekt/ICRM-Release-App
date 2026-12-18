@@ -18,7 +18,12 @@ function RepositoryCard({ repo, selected, onSelect }) {
   }
   return (
     <button type="button" className={selected ? 'repo-card repo-card-active' : 'repo-card'} onClick={() => onSelect(repo.slug)}>
-      <span className="repo-name">{repo.name}</span>
+      <span className="repo-name">
+        {repo.name}
+        <span className={`provider-badge provider-${repo.provider ?? 'bitbucket'}`}>
+          {repo.provider === 'github' ? 'GitHub' : 'Bitbucket'}
+        </span>
+      </span>
       <span className="cell-sub">{repo.fullName}</span>
       {repo.description && <span className="repo-desc">{repo.description}</span>}
       <span className="repo-meta">
@@ -29,7 +34,7 @@ function RepositoryCard({ repo, selected, onSelect }) {
       </span>
       {repo.url && (
         <a href={repo.url} target="_blank" rel="noreferrer" onClick={(event) => event.stopPropagation()}>
-          Open in Bitbucket
+          Open in {repo.provider === 'github' ? 'GitHub' : 'Bitbucket'}
         </a>
       )}
     </button>
@@ -169,7 +174,7 @@ function bitbucketStats(data) {
   return [
     { label: 'Repositories', value: formatNumber(data.repositories.length), sub: `${formatNumber(repos.filter((r) => r.isPrivate).length)} private` },
     { label: 'Branches', value: branches ? formatNumber(branches) : 'All', sub: branches ? where : 'no branch limit' },
-    { label: 'Workspace', value: data.workspace ?? '—', text: true, wide: true },
+    { label: 'Workspace', value: data.workspace ?? (repos.some((r) => r.provider === 'github') ? 'GitHub' : '—'), text: true, wide: true },
   ];
 }
 
@@ -192,9 +197,8 @@ function BitbucketPage() {
     <div className="page">
       <section className="page-hero page-hero-split">
         <div className="hero-text">
-          <p className="eyebrow">Engineering</p>
-          <h1>Bitbucket repositories</h1>
-          <p className="page-lede">Repositories linked to this app, with their branches.</p>
+          <h1>Repositories</h1>
+          <p className="page-lede">Bitbucket and GitHub repositories linked to this app, with their branches.</p>
         </div>
         {repos.data && <HeroStats items={bitbucketStats(repos.data)} />}
       </section>
@@ -215,10 +219,10 @@ function BitbucketPage() {
         </section>
       )}
 
-      <ApiState state={repos} service="bitbucket" loadingText="Loading repositories from Bitbucket…">
+      <ApiState state={repos} service="bitbucket" loadingText="Loading repositories…">
         {(data) => (
           <>
-            <p className="settings-hint">Workspace: {data.workspace}</p>
+            {data.workspace && <p className="settings-hint">Bitbucket workspace: {data.workspace}</p>}
             {data.repositories.length === 0 && (
               <p className="status-text">
                 No repositories are linked to {product?.label ?? 'this product'} yet.

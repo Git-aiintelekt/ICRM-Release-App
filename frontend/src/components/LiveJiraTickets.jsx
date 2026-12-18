@@ -196,7 +196,7 @@ function LiveJiraTickets({ search }) {
       ) : (
         !releases.loading && (
           <p className="settings-hint">
-            No release is published yet. Publish one from Import / Export → Draft from Bitbucket, and its Jira issues
+            No release is published yet. Publish one from Import / Export → Draft from a release branch, and its Jira issues
             are listed here.
           </p>
         )

@@ -1,4 +1,5 @@
-"""/api/integrations/...: live Jira and Bitbucket data, read through the server so tokens never reach the browser.
+"""/api/integrations/...: live Jira, Bitbucket and GitHub data, read through the server so tokens never reach the
+browser. Repositories can be Bitbucket ("slug") or GitHub ("owner/name"); repos.Client sends each call to the right one.
 
 Reading: FULLADMIN or JIRA_VIEWER (the same rule, and the same audited denial, as /api/jira-issues).
 Refreshing the cache: FULLADMIN, audited as INTEGRATION_REFRESH.
@@ -30,11 +31,14 @@ from jira.api import JiraAccess
 from releases import products
 from releases.models import Product, ProductRepository, ReleaseItem, ReleaseVersion
 
-from . import bitbucket_client, cache, credentials, jira_client, release_generator, scope
+from . import bitbucket_client, cache, client_rules, credentials, github_client, jira_client, release_generator, repos, scope
 from .bitbucket_client import BRANCH_RE, SLUG_RE, BitbucketClient
-from .http import IntegrationError, NotFoundUpstream
+from .github_client import GitHubClient
+from .repo_names import INVALID_TEXT, is_github, is_valid
+from .http import BadQuery, IntegrationError, NotFoundUpstream
 from .jira_client import PROJECT_KEY_RE, JiraClient
-from .models import BRANCH, FIX_VERSION, JIRA_PROJECT, REPOSITORY, REPOSITORY_HIDDEN, VERSION_START, IntegrationScope
+from .models import (BRANCH, CLIENT_ISSUE, CLIENT_KINDS, CLIENT_PROJECT, CLIENT_SOURCE, FIX_VERSION, HIDEABLE_MENUS, JIRA_PROJECT, MENU_HIDDEN, REPOSITORY, REPOSITORY_HIDDEN,
+                     VERSION_START, IntegrationScope)
 
 TOKEN_RE = re.compile(r"^[A-Za-z0-9+/=_.:\-]{1,4096}$")
 NAME_MAX = 100
@@ -103,10 +107,14 @@ def status_json(product, sc=None) -> dict:
         "product": products.product_json(product),
         "jira": {**_service_status(jira_client, jira_client.SERVICE), "baseUrl": credentials.get("JIRA_BASE_URL") or None,
                  "projectKeys": jira_client.project_keys(), "baseProjectKeys": jira_client.base_project_keys()},
+        # `repositories` etc. list every repository, Bitbucket and GitHub (owner/name): the screens show them together.
         "bitbucket": {**_service_status(bitbucket_client, bitbucket_client.SERVICE),
                       "workspace": credentials.get("BITBUCKET_WORKSPACE") or None, "repositories": bitbucket_client.repositories(product),
                       "allRepositories": bitbucket_client.repositories(),
                       "baseRepositories": bitbucket_client.base_repositories()},
+        "github": {**_service_status(github_client, github_client.SERVICE),
+                   "repositories": github_client.own_repositories(product),
+                   "used": bool(github_client.own_repositories()) or github_client.is_configured()},
         "cacheSeconds": settings.INTEGRATION_CACHE_SECONDS,
     }
 
@@ -125,7 +133,10 @@ def refresh(request):
     """Drop cached responses and test each configured service now."""
     cache.invalidate()
     checks, outcomes = {}, []
-    for name, module, client in (("jira", jira_client, JiraClient), ("bitbucket", bitbucket_client, BitbucketClient)):
+    services = [("jira", jira_client, JiraClient), ("bitbucket", bitbucket_client, BitbucketClient)]
+    if github_client.is_configured() or github_client.own_repositories():
+        services.append(("github", github_client, GitHubClient))
+    for name, module, client in services:
         if not module.is_configured():
             checks[name] = {"ok": False, "detail": "Not configured."}
             outcomes.append(f"{name}: not configured")
@@ -263,16 +274,17 @@ def with_jira_status(items: list[dict]) -> tuple[list[dict], str | None]:
 @service_errors
 def bitbucket_repositories(request):
     """The product's or client's repositories, and the branches added to each of them (other products' left out)."""
-    client = BitbucketClient()
+    client = repos.Client()
     slugs = bitbucket_client.repositories(products.from_request(request))
-    repos = []
+    found = []
     for slug in slugs:
         try:
-            repos.append(client.repository(slug))
+            found.append(client.repository(slug))
         except IntegrationError as exc:
-            repos.append({"slug": slug, "workspace": client.workspace, "error": str(exc)})
+            found.append({"slug": slug, "workspace": slug.split("/")[0] if is_github(slug) else client.workspace,
+                          "provider": "github" if is_github(slug) else "bitbucket", "error": str(exc)})
     branches = {slug: names for slug, names in scope.current()["branches"].items() if slug in slugs}
-    return Response({"workspace": client.workspace, "repositories": repos, "branches": branches})
+    return Response({"workspace": client.workspace, "repositories": found, "branches": branches})
 
 
 @api_view(["GET"])
@@ -281,14 +293,14 @@ def bitbucket_repositories(request):
 def bitbucket_branches(request, slug):
     q = (request.query_params.get("q") or "").strip() or None
     only = scope.current()["branches"].get(slug, [])
-    return Response({**BitbucketClient().branches(slug, query=q, only=only, **_paging(request)), "scopeBranches": only})
+    return Response({**repos.Client().branches(slug, query=q, only=only, **_paging(request)), "scopeBranches": only})
 
 
 @api_view(["GET"])
 @permission_classes([JiraAccess])
 @service_errors
 def bitbucket_commits(request, slug):
-    client = BitbucketClient()
+    client = repos.Client()
     branches = _branches(request, slug, scope.current())
     data = client.commits(slug, branches=branches, exclude=release_generator.previous_branches(client, slug, branches),
                           **_paging(request))
@@ -301,7 +313,7 @@ def bitbucket_commits(request, slug):
 @service_errors
 def bitbucket_pull_requests(request, slug):
     state = (request.query_params.get("state") or "").strip().upper() or None
-    data = BitbucketClient().pull_requests(slug, state=state, branches=_branches(request, slug, scope.current()),
+    data = repos.Client().pull_requests(slug, state=state, branches=_branches(request, slug, scope.current()),
                                            **_paging(request))
     values, warning = with_jira_status([dict(p) for p in data["values"]])
     return Response({**data, "values": values, "jiraWarning": warning})
@@ -342,8 +354,8 @@ def _branch_keys(entry) -> dict:
     Bitbucket reads them), so issues committed after publishing count too. If Bitbucket can't be read, the Jira IDs
     saved when the release was published, with source "published"."""
     try:
-        bb = BitbucketClient()
-        keys, _, cut = release_generator.commit_keys(bb, release_generator.branch_repositories(bb, entry["branches"]))
+        client = repos.Client()
+        keys, _, cut = release_generator.commit_keys(client, release_generator.branch_repositories(client, entry["branches"]))
         return {"keys": keys, "source": "branch", "commitsCut": bool(cut), "bitbucketError": None}
     except IntegrationError as exc:
         return {"keys": None, "source": "published", "commitsCut": False, "bitbucketError": str(exc)}
@@ -408,9 +420,11 @@ def dashboard(request):
         body["releaseBranches"] = _section(counts)
     else:
         body["releaseBranches"] = {"data": None, "error": None, "notConfigured": True}
+    # Nothing else here reads the repository services: one cached repository read each keeps their health current.
     if bitbucket_client.is_configured():
-        # Nothing else here reads Bitbucket: one cached repository read keeps its health current.
-        _section(lambda: BitbucketClient().repository(bitbucket_client.repositories()[0]))
+        _section(lambda: BitbucketClient().repository(bitbucket_client.own_repositories()[0]))
+    if github_client.is_configured() and github_client.own_repositories():
+        _section(lambda: GitHubClient().repository(github_client.own_repositories()[0]))
     body["status"] = status_json(product, sc)
     return Response(body)
 
@@ -418,7 +432,8 @@ def dashboard(request):
 # ---- Scope: the branches and fix versions every screen is limited to, and added projects / repositories (admins) ----
 
 class ScopeSerializer(serializers.Serializer):
-    kind = serializers.ChoiceField(choices=[BRANCH, FIX_VERSION, JIRA_PROJECT, REPOSITORY, REPOSITORY_HIDDEN, VERSION_START])
+    kind = serializers.ChoiceField(choices=[BRANCH, FIX_VERSION, JIRA_PROJECT, REPOSITORY, REPOSITORY_HIDDEN, VERSION_START,
+                                            MENU_HIDDEN])
     repository = serializers.CharField(max_length=100, required=False, allow_blank=True, default="")
     value = serializers.CharField(max_length=NAME_MAX)
 
@@ -444,11 +459,14 @@ class ScopeSerializer(serializers.Serializer):
                 data["value"] = date.fromisoformat(data["value"]).isoformat()
             except ValueError:
                 raise serializers.ValidationError({"value": "Use a date like 2025-11-01."})
+        elif data["kind"] == MENU_HIDDEN:
+            data["repository"] = ""
+            if data["value"] not in HIDEABLE_MENUS:
+                raise serializers.ValidationError({"value": "Only these menus can be turned off: " + ", ".join(HIDEABLE_MENUS) + "."})
         elif data["kind"] in (REPOSITORY, REPOSITORY_HIDDEN):
             data["repository"] = ""
-            if not SLUG_RE.match(data["value"]):
-                raise serializers.ValidationError({"value": "A repository slug contains only letters, digits, '.', '_' and '-' "
-                                                            "(the last part of its Bitbucket URL)."})
+            if not is_valid(data["value"]):
+                raise serializers.ValidationError({"value": INVALID_TEXT})
             if data["kind"] == REPOSITORY_HIDDEN and data["value"] not in bitbucket_client.base_repositories():
                 raise serializers.ValidationError({"value": "Only a repository from BITBUCKET_REPOSITORIES can be removed this way."})
         else:
@@ -459,13 +477,17 @@ class ScopeSerializer(serializers.Serializer):
 def _check_exists(kind, repository, value) -> None:
     """Refuse a branch or fix version the service doesn't have (checked live, so a typo can't empty the screens)."""
     if kind == BRANCH:
-        if not BitbucketClient().branches(repository, only=[value], limit=1)["values"]:
+        if not repos.Client().branches(repository, only=[value], limit=1)["values"]:
             raise serializers.ValidationError({"value": f"Branch {value} was not found in {repository}."})
     elif kind == REPOSITORY:
-        if not BitbucketClient().exists(value):
+        if is_github(value):
+            if not GitHubClient().exists(value):
+                raise serializers.ValidationError({"value": f"GitHub has no repository {value}, or the GitHub token "
+                                                            "can't see it."})
+        elif not BitbucketClient().exists(value):
             raise serializers.ValidationError({"value": f"Bitbucket has no repository {value} in this workspace, or this "
                                                         "account can't see it."})
-    elif kind in (REPOSITORY_HIDDEN, VERSION_START):
+    elif kind in (REPOSITORY_HIDDEN, VERSION_START, MENU_HIDDEN):
         pass
     elif kind == JIRA_PROJECT:
         try:
@@ -480,7 +502,7 @@ def _scope_label(row) -> str:
     if row.kind == VERSION_START:
         return f"start date {row.value} of version {row.repository}"
     return {BRANCH: "branch ", JIRA_PROJECT: "Jira project ", REPOSITORY: "repository ",
-            REPOSITORY_HIDDEN: "hidden repository "}.get(row.kind, "fix version ") + str(row)
+            REPOSITORY_HIDDEN: "hidden repository ", MENU_HIDDEN: "turned-off menu "}.get(row.kind, "fix version ") + str(row)
 
 
 def _scope_changed(request, row, verb) -> Response:
@@ -526,7 +548,7 @@ def scope_add(request):
     if kind == VERSION_START:  # one start date per version: a new one replaces the old
         IntegrationScope.objects.filter(kind=VERSION_START, repository=repository).delete()
     if IntegrationScope.objects.filter(kind=kind, repository=repository, value=value).exists():
-        done = "removed" if kind == REPOSITORY_HIDDEN else "added"
+        done = {REPOSITORY_HIDDEN: "removed", MENU_HIDDEN: "turned off"}.get(kind, "added")
         raise serializers.ValidationError({"value": f"{value} is already {done}."})
     if kind == REPOSITORY_HIDDEN:
         _refuse_last_repository(value)
@@ -616,8 +638,25 @@ def release_versions(request):
     return Response(release_generator.versions(products.from_request(request)))
 
 
+BRANCH_NAME_RE = r"^[A-Za-z0-9._/-]{1,200}$"
+
+
+class ChosenBranchSerializer(serializers.Serializer):
+    repository = serializers.CharField(max_length=100)
+    branch = serializers.RegexField(BRANCH_NAME_RE)
+    previousBranch = serializers.RegexField(BRANCH_NAME_RE, required=False, allow_null=True, allow_blank=True)
+
+
 class GenerateSerializer(serializers.Serializer):
+    """version; branches (optional): branches picked by hand, at most one per repository."""
     version = serializers.RegexField(r"^\d+(\.\d+){0,5}$", max_length=50)
+    branches = ChosenBranchSerializer(many=True, required=False)
+
+    def validate_branches(self, value):
+        repositories = [b["repository"] for b in value]
+        if len(set(repositories)) != len(repositories):
+            raise serializers.ValidationError("Pick one branch per repository.")
+        return value
 
 
 @api_view(["POST"])
@@ -626,14 +665,32 @@ class GenerateSerializer(serializers.Serializer):
 def release_draft(request):
     s = GenerateSerializer(data=request.data)
     s.is_valid(raise_exception=True)
-    return Response(release_generator.generate(products.from_request(request), s.validated_data["version"]))
+    return Response(release_generator.generate(products.from_request(request), s.validated_data["version"],
+                                               s.validated_data.get("branches")))
+
+
+@api_view(["GET"])
+@permission_classes([IsAdmin])
+@service_errors
+def release_branch_search(request):
+    """?q=citi: branches of the selected product's (or client's) repositories with that in their name."""
+    text = (request.query_params.get("q") or "").strip()
+    if not re.match(r"^[A-Za-z0-9._/-]{2,100}$", text):
+        raise BadQuery("Type at least 2 characters of the branch name (letters, digits, . _ / -).")
+    return Response(release_generator.find_branches(products.from_request(request), text))
 
 
 # ---- Products: which repositories each product's screens show (admins) ----
 
 class ProductRepositorySerializer(serializers.Serializer):
-    repository = serializers.RegexField(SLUG_RE, error_messages={
-        "invalid": "A repository slug contains only letters, digits, '.', '_' and '-' (the last part of its Bitbucket URL)."})
+    """A Bitbucket slug or a GitHub owner/name (repo_names)."""
+    repository = serializers.CharField(max_length=100)
+
+    def validate_repository(self, value):
+        value = value.strip()
+        if not is_valid(value):
+            raise serializers.ValidationError(INVALID_TEXT)
+        return value
 
 
 def _product_or_404(product_id) -> Product | None:
@@ -644,7 +701,7 @@ def _product_or_404(product_id) -> Product | None:
 @permission_classes([IsAdmin])
 @service_errors
 def product_repository_add(request, product_id):
-    """Link a repository to the product. One the app doesn't have yet is checked in Bitbucket and added first."""
+    """Link a repository to the product. One the app doesn't have yet is checked in Bitbucket or GitHub and added first."""
     product = _product_or_404(product_id)
     if product is None:
         return Response({"detail": "Product not found."}, status=404)
@@ -681,3 +738,98 @@ def product_repository_remove(request, product_id, slug):
     cache.invalidate()
     record(request, audit.PRODUCT_CHANGE, request.user, target=product.label, details=f"unlinked repository {slug}")
     return Response(status_json(product))
+
+
+# ---- Clients: which Jira issues are theirs when they share the product's release branch (client_rules.py) ----
+
+RULE_KINDS = {"project": CLIENT_PROJECT, "source": CLIENT_SOURCE, "issue": CLIENT_ISSUE}
+MAX_RULES_AT_ONCE = 2000
+
+
+class ClientRuleSerializer(serializers.Serializer):
+    """kind: project / source / issue. values: one or many (a pasted or imported list); issue keys may be found
+    anywhere in `text` too (a CSV export)."""
+    kind = serializers.ChoiceField(choices=list(RULE_KINDS))
+    values = serializers.ListField(child=serializers.CharField(max_length=200, allow_blank=True), required=False,
+                                   default=list, max_length=MAX_RULES_AT_ONCE)
+    text = serializers.CharField(required=False, allow_blank=True, max_length=2_000_000)
+
+    def validate(self, data):
+        kind = data["kind"]
+        values = [v.strip() for v in data["values"] if v.strip()]
+        if kind == "issue" and data.get("text"):
+            values += client_rules.ISSUE_IN_TEXT.findall(data["text"].upper())
+        if kind != "source":
+            values = [v.upper() for v in values]
+            pattern = client_rules.PROJECT_RE if kind == "project" else client_rules.ISSUE_RE
+            wrong = [v for v in values if not pattern.match(v)]
+            if wrong:
+                what = "a Jira project key, like CT" if kind == "project" else "a Jira issue key, like ICRM-123"
+                raise serializers.ValidationError({"values": f"Not {what}: {', '.join(wrong[:10])}"})
+        unique = list(dict.fromkeys(values))
+        if not unique:
+            raise serializers.ValidationError({"values": "Nothing to add."})
+        if len(unique) > MAX_RULES_AT_ONCE:
+            raise serializers.ValidationError({"values": f"At most {MAX_RULES_AT_ONCE} at once."})
+        return {"kind": RULE_KINDS[kind], "values": unique}
+
+
+def _client_or_error(product_id):
+    product = _product_or_404(product_id)
+    if product is None:
+        return None, Response({"detail": "Product not found."}, status=404)
+    if product.parent_id is None:
+        return None, Response({"detail": "Jira rules are for clients: a product keeps every issue of its branches."},
+                              status=400)
+    return product, None
+
+
+def _rules_json(product) -> dict:
+    return {**client_rules.rules_for(product), "sourceField": settings.JIRA_SOURCE_CLIENT_FIELD}
+
+
+@api_view(["GET", "POST"])
+@permission_classes([IsAdmin])
+def client_rule_list(request, product_id):
+    """GET: the client's rules. POST {kind, values, text}: add them (ones it has already are skipped)."""
+    product, error = _client_or_error(product_id)
+    if error:
+        return error
+    if request.method == "GET":
+        return Response(_rules_json(product))
+    s = ClientRuleSerializer(data=request.data)
+    s.is_valid(raise_exception=True)
+    kind, values = s.validated_data["kind"], s.validated_data["values"]
+    have = {v.upper() for v in IntegrationScope.objects.filter(kind=kind, repository=client_rules.owner(product))
+            .values_list("value", flat=True)}
+    new = [v for v in values if v.upper() not in have]
+    IntegrationScope.objects.bulk_create([IntegrationScope(kind=kind, repository=client_rules.owner(product), value=v,
+                                                           added_by=request.user) for v in new])
+    if new:
+        cache.invalidate()
+        shown = ", ".join(new[:30]) + (" …" if len(new) > 30 else "")
+        what = {CLIENT_PROJECT: "Jira projects", CLIENT_SOURCE: "Source Client values", CLIENT_ISSUE: "Jira issues"}[kind]
+        record(request, audit.PRODUCT_CHANGE, request.user, target=product.label, details=f"added {what}: {shown}")
+    return Response({**_rules_json(product), "added": len(new), "skipped": len(values) - len(new)}, status=201)
+
+
+@api_view(["DELETE"])
+@permission_classes([IsAdmin])
+def client_rule_remove(request, product_id, rule_id):
+    """Remove one rule, or with rule_id 0 and ?kind=issue every hand-added issue of the client."""
+    product, error = _client_or_error(product_id)
+    if error:
+        return error
+    rows = IntegrationScope.objects.filter(kind__in=CLIENT_KINDS, repository=client_rules.owner(product))
+    if rule_id == 0 and request.query_params.get("kind") in RULE_KINDS:
+        rows = rows.filter(kind=RULE_KINDS[request.query_params["kind"]])
+    else:
+        rows = rows.filter(pk=rule_id)
+    removed = list(rows.values_list("value", flat=True))
+    if not removed:
+        return Response({"detail": "No such rule."}, status=404)
+    rows.delete()
+    cache.invalidate()
+    shown = ", ".join(removed[:30]) + (" …" if len(removed) > 30 else "")
+    record(request, audit.PRODUCT_CHANGE, request.user, target=product.label, details=f"removed Jira rules: {shown}")
+    return Response(_rules_json(product))

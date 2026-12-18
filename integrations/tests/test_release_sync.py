@@ -27,7 +27,7 @@ class SyncReleaseTests(IntegrationTestCase):
         mock.patch("integrations.release_sync.ReleaseVersion.objects").start().filter.return_value.first.return_value = self.release
         scope_rows = mock.patch("integrations.release_sync.IntegrationScope.objects").start()
         scope_rows.filter.return_value.values_list.return_value = ["CS-8"]  # an admin removed CS-8
-        mock.patch("integrations.release_sync.BitbucketClient").start()
+        mock.patch("integrations.release_sync.repos.Client").start()
         mock.patch("integrations.release_sync.release_generator.branch_repositories").start()
         mock.patch("integrations.release_sync.release_generator.commit_keys", return_value=(
             ["CS-1", "CS-2", "CS-3", "IBP-7", "CS-8", "CS-404"], 6, [])).start()

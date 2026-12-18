@@ -1,24 +1,28 @@
-import { useState } from 'react';
+import { Suspense, lazy, useState } from 'react';
 import AccessGate from './components/AccessGate';
 import AppSidebar from './components/AppSidebar';
 import SiteHeader from './components/SiteHeader';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { ProductProvider, useProduct } from './context/ProductContext';
-import { isPublicPath } from './lib/navigation';
-import { useLocation } from './lib/router';
-import AuditLogPage from './pages/AuditLogPage';
-import BitbucketPage from './pages/BitbucketPage';
+import { isPublicPath, isTurnedOff } from './lib/navigation';
+import { Link, useLocation } from './lib/router';
 import ChangePasswordPage from './pages/ChangePasswordPage';
-import CommitsPage from './pages/CommitsPage';
-import DashboardPage from './pages/DashboardPage';
-import ForgotPasswordPage from './pages/ForgotPasswordPage';
-import ImportExportPage from './pages/ImportExportPage';
-import JiraPage from './pages/JiraPage';
 import LoginPage from './pages/LoginPage';
 import ReleasesPage from './pages/ReleasesPage';
-import ResetPasswordPage from './pages/ResetPasswordPage';
-import SettingsPage from './pages/SettingsPage';
 import './App.css';
+
+// Sign-in, Release Notes (the home and public page) and the password change load with the app; every other page,
+// and the Release assistant, only when first opened, so the first visit downloads far less.
+const AuditLogPage = lazy(() => import('./pages/AuditLogPage'));
+const BitbucketPage = lazy(() => import('./pages/BitbucketPage'));
+const CommitsPage = lazy(() => import('./pages/CommitsPage'));
+const DashboardPage = lazy(() => import('./pages/DashboardPage'));
+const ForgotPasswordPage = lazy(() => import('./pages/ForgotPasswordPage'));
+const ImportExportPage = lazy(() => import('./pages/ImportExportPage'));
+const JiraPage = lazy(() => import('./pages/JiraPage'));
+const ResetPasswordPage = lazy(() => import('./pages/ResetPasswordPage'));
+const SettingsPage = lazy(() => import('./pages/SettingsPage'));
+const AssistantChat = lazy(() => import('./components/AssistantChat'));
 
 const canViewJira = (user) => user.canViewJira;
 const isAdmin = (user) => user.isAdmin;
@@ -49,6 +53,29 @@ function CurrentPage({ pathname, search }) {
   // The default admin account must choose its own password before anything else.
   if (user?.mustChangePassword) {
     return <ChangePasswordPage />;
+  }
+  // A page an admin turned off on Settings → Menu: closed for everyone, also by its address.
+  if (isTurnedOff(user, pathname)) {
+    return (
+      <div className="page">
+        <section className="page-hero">
+          <h1>This page is turned off</h1>
+          <p className="page-lede">
+            An admin turned it off for everyone.{user.isAdmin ? ' Turn it back on in Settings → Menu.' : ''}
+          </p>
+          <div className="hero-actions">
+            <Link to="/" className="button button-primary">
+              Go to Release Notes
+            </Link>
+            {user.isAdmin && (
+              <Link to="/settings#menu" className="button button-secondary">
+                Settings → Menu
+              </Link>
+            )}
+          </div>
+        </section>
+      </div>
+    );
   }
   switch (pathname) {
     case '/login':
@@ -122,9 +149,17 @@ function Shell({ pathname, search }) {
         )}
         <main className="site-main">
           {/* A new product: the page starts over, so everything on it is loaded for that product. */}
-          <CurrentPage key={product?.id ?? 'none'} pathname={pathname} search={search} />
+          <Suspense fallback={<p className="status-text page">Loading…</p>}>
+            <CurrentPage key={product?.id ?? 'none'} pathname={pathname} search={search} />
+          </Suspense>
         </main>
       </div>
+      {/* The Release assistant: signed-in pages only, once Claude is set up on the server. */}
+      {user?.aiEnabled && !user.mustChangePassword && !publicPage && (
+        <Suspense fallback={null}>
+          <AssistantChat />
+        </Suspense>
+      )}
     </>
   );
 }

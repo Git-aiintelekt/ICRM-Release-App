@@ -4,6 +4,8 @@ import { useAuth } from '../context/AuthContext';
 import { useProduct } from '../context/ProductContext';
 import { CATEGORIES, CATEGORY_ORDER, SAMPLE_CSV_URL, SAMPLE_DOC_URL, versionAnchor } from '../lib/releaseFormat';
 import { Link, navigate } from '../lib/router';
+import AiButton from '../components/AiButton';
+import { writeReleaseSummary } from '../services/aiService';
 import { parseReleaseDocument, publishRelease } from '../services/adminReleaseService';
 
 const today = () => new Date().toISOString().slice(0, 10);
@@ -362,7 +364,6 @@ function UploadPage() {
   return (
     <div className="page upload-page">
       <section className="page-hero">
-        <p className="eyebrow">Admin</p>
         <h1>Upload release notes</h1>
         <p className="page-lede">
           Upload a Word document with what&apos;s new, improvements, bug fixes and screenshots, or a CSV file with just
@@ -440,7 +441,7 @@ function UploadPage() {
           )}
           {draft.source?.repositories.length > 0 && (
             <p className="settings-hint">
-              Once published, the Bitbucket, Commits &amp; Pull Requests and Dashboard pages show only the release
+              Once published, the Repositories, Commits &amp; Pull Requests and Dashboard pages show only the release
               branches ({[...new Set(draft.source.repositories.map((r) => r.branch))].join(', ')}), with each
               version&apos;s own commits. Deleting the release takes them out again.
             </p>
@@ -495,7 +496,21 @@ function UploadPage() {
                 />
               </label>
               <label className="field field-wide">
-                <span>Summary</span>
+                <span className="label-with-action">
+                  Summary
+                  <AiButton
+                    label="Write summary & highlights"
+                    disabled={!draft.items.length || !draft.version}
+                    confirmReplace={draft.summary.trim() || draft.highlightsText.trim() ? 'Replace the summary and highlights with an AI draft?' : null}
+                    write={async () => {
+                      const result = await writeReleaseSummary({
+                        version: draft.version,
+                        items: draft.items.map(({ category, title, description }) => ({ category, title, description: description || '' })),
+                      });
+                      updateDraft({ summary: result.summary, highlightsText: result.highlights.join('\n') });
+                    }}
+                  />
+                </span>
                 <textarea
                   className="input"
                   rows={3}

@@ -40,7 +40,7 @@ export function JiraKeyLinks({ issues }) {
   );
 }
 
-const SERVICE_NAMES = { jira: 'Jira', bitbucket: 'Bitbucket' };
+const SERVICE_NAMES = { jira: 'Jira', bitbucket: 'Bitbucket', github: 'GitHub' };
 
 // Shown instead of data when an integration has no credentials yet (503 from the API).
 export function NotConfigured({ service, message }) {
@@ -145,7 +145,14 @@ export function HeroStats({ items }) {
 export function HealthPanel({ status }) {
   const services = [
     ['Jira', status.jira, status.jira.projectKeys?.join(', ')],
-    ['Bitbucket', status.bitbucket, status.bitbucket.workspace && `${status.bitbucket.workspace} / ${status.bitbucket.repositories.join(', ')}`],
+    [
+      'Bitbucket',
+      status.bitbucket,
+      status.bitbucket.workspace &&
+        `${status.bitbucket.workspace} / ${status.bitbucket.repositories.filter((name) => !name.includes('/')).join(', ')}`,
+    ],
+    // GitHub only once it is set up or has repositories.
+    ...(status.github?.used ? [['GitHub', status.github, status.github.repositories.join(', ')]] : []),
   ];
   return (
     <div className="health-grid">

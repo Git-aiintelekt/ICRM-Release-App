@@ -3,7 +3,10 @@ import { addScope, removeScope } from '../services/integrationsService';
 import { linkRepository, unlinkRepository } from '../services/productService';
 
 const BRANCH_RE = /^[A-Za-z0-9._/-]+$/;
+// A Bitbucket slug, or a GitHub repository as owner/name (integrations/repo_names.py).
 const SLUG_RE = /^[A-Za-z0-9._-]+$/;
+const GITHUB_RE = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9._-]+$/;
+const validRepository = (name) => (name.includes('/') ? GITHUB_RE.test(name) : SLUG_RE.test(name));
 
 // Runs an add / remove call, then tells the page to reload the integration status.
 function useScopeRun(onChange) {
@@ -115,13 +118,13 @@ export function BranchEditor({ status, slug, onChange }) {
   );
 }
 
-// Admins: which Bitbucket repositories a product shows (status: the integration status as that product sees it).
-// Removing one only unlinks it from this product; adding one the app doesn't have yet checks it in Bitbucket first.
+// Admins: which repositories (Bitbucket or GitHub) a product shows (status: the integration status as that product sees it).
+// Removing one only unlinks it from this product; adding one the app doesn't have yet checks it in Bitbucket or GitHub first.
 export function RepositoryEditor({ status, product, onChange }) {
   const [slug, setSlug] = useState('');
   const { busy, error, run } = useScopeRun(onChange);
   const linked = status.bitbucket.repositories;
-  const invalid = slug.trim() && !SLUG_RE.test(slug.trim());
+  const invalid = slug.trim() && !validRepository(slug.trim());
 
   const remove = (name) => {
     if (!window.confirm(`Remove ${name} from ${product.label}? Other products keep it, and the repository itself isn't changed.`)) {
@@ -148,12 +151,12 @@ export function RepositoryEditor({ status, product, onChange }) {
       />
       <form className="scope-add" onSubmit={add}>
         <label className="field">
-          <span>Repository slug (from its Bitbucket URL)</span>
+          <span>Bitbucket repository slug, or GitHub owner/name</span>
           <input
             className="input mono"
             value={slug}
             onChange={(event) => setSlug(event.target.value)}
-            placeholder="e.g. icrm-base-framework-master"
+            placeholder="e.g. icrm-base-framework-master or acme/icrm-mobile"
             maxLength={100}
             list={listId}
           />
@@ -168,7 +171,11 @@ export function RepositoryEditor({ status, product, onChange }) {
         </button>
       </form>
       {others.length > 0 && <p className="cell-sub">Also in the app: {others.join(', ')}.</p>}
-      {invalid && <p className="form-error">A repository slug contains only letters, digits, &apos;.&apos;, &apos;_&apos; and &apos;-&apos;.</p>}
+      {invalid && (
+        <p className="form-error">
+          Use a Bitbucket slug (letters, digits, &apos;.&apos;, &apos;_&apos;, &apos;-&apos;) or a GitHub repository as owner/name.
+        </p>
+      )}
       {error && (
         <p className="form-error" role="alert">
           {error}

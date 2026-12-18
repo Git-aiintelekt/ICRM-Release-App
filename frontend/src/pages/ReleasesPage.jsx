@@ -72,6 +72,66 @@ function HeroStats({ releases }) {
   );
 }
 
+// A thin bar of one version's changes by kind, in the same colours as the labels.
+function MixBar({ items }) {
+  if (items.length === 0) {
+    return null;
+  }
+  return (
+    <span className="mix-bar" aria-hidden="true">
+      {CATEGORY_ORDER.map((key) => {
+        const count = items.filter((item) => item.category === key).length;
+        return count > 0 ? (
+          <span key={key} className={`rail-tone-${CATEGORY_TONE[key]}`} style={{ flexGrow: count }} />
+        ) : null;
+      })}
+    </span>
+  );
+}
+
+const PROJECT_LIMIT = 6;
+// Bar colours for the Jira projects, in order of size.
+const PROJECT_TONES = ['#2563eb', '#7c3aed', '#10b981', '#f59e0b', '#ec4899', '#0ea5e9'];
+
+// Under the version list (signed-in users): how many of the selected version's changes came from each Jira project.
+function JiraProjects({ release }) {
+  const projects = {};
+  (release?.items ?? []).forEach((item) => {
+    const key = item.jiraId?.split('-')[0];
+    if (key) {
+      projects[key] = (projects[key] ?? 0) + 1;
+    }
+  });
+  const ranked = Object.entries(projects).sort((a, b) => b[1] - a[1]).slice(0, PROJECT_LIMIT);
+  if (ranked.length === 0) {
+    return null;
+  }
+  const most = ranked[0][1];
+
+  return (
+    <section className="side-card side-card-projects" aria-label={`Changes by Jira project in ${release.version}`}>
+      <p className="sidebar-title">By Jira project</p>
+      <p className="side-card-version">Version {release.version}</p>
+      <ul className="side-projects">
+        {ranked.map(([key, count], index) => (
+          <li key={key}>
+            <span className="side-project-label">
+              <strong>{key}</strong>
+              <span>{count}</span>
+            </span>
+            <span className="side-project-track">
+              <span
+                className="side-project-fill"
+                style={{ width: `${(count / most) * 100}%`, background: PROJECT_TONES[index % PROJECT_TONES.length] }}
+              />
+            </span>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
 // Right-hand panel on wide screens: the version being read, its changes by kind (click one to filter), and a way back up.
 function GlanceRail({ release, category, onCategory }) {
   if (!release) {
@@ -217,10 +277,9 @@ function ReleasesPage({ publicView = false }) {
   }, [releases]);
 
   return (
-    <div className="page">
+    <div className="page releases-page">
       <section className="page-hero page-hero-split">
         <div className="hero-text">
-          <p className="eyebrow">Product updates</p>
           <h1>Release notes</h1>
           <p className="page-lede">
             {publicView
@@ -259,13 +318,24 @@ function ReleasesPage({ publicView = false }) {
                           {release.status === 'UPCOMING'
                             ? `Coming ${release.plannedLabel ?? 'soon'}`
                             : formatReleaseDate(release.releaseDate)}
+                          {release.items.length > 0 && ` · ${release.items.length} changes`}
                         </span>
+                        <MixBar items={release.items} />
                       </a>
                     </li>
                   );
                 })}
               </ul>
             </nav>
+            {!publicView && (
+              <JiraProjects
+                release={
+                  releases.find((r) => versionAnchor(r.version) === activeAnchor) ??
+                  releases.find((r) => r.isLatest) ??
+                  releases[0]
+                }
+              />
+            )}
           </aside>
 
           <div className="releases-main">

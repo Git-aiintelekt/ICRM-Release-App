@@ -125,3 +125,11 @@ class PasswordResetThrottle(_ClientIPThrottle):
 
 class PublicReadThrottle(_ClientIPThrottle):
     scope = "public_read"
+
+
+class AiThrottle(SimpleRateThrottle):
+    """AI requests per signed-in user (THROTTLE_AI)."""
+    scope = "ai"
+
+    def get_cache_key(self, request, view):
+        return self.cache_format % {"scope": self.scope, "ident": getattr(request.user, "pk", None) or self.get_ident(request)}

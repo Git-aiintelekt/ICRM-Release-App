@@ -1,4 +1,4 @@
-"""WSGI entry point. Production: .venv\Scripts\waitress-serve --port=8000 config.wsgi:application"""
+r"""WSGI entry point. Production: .venv\Scripts\waitress-serve --port=8000 config.wsgi:application"""
 import os
 from pathlib import Path
 

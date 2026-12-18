@@ -15,3 +15,12 @@ export const linkRepository = (id, repository) =>
   apiFetch(repositoriesUrl(id), { method: 'POST', json: { repository } });
 export const unlinkRepository = (id, repository) =>
   apiFetch(`${repositoriesUrl(id)}/${encodeURIComponent(repository)}`, { method: 'DELETE' });
+
+// A client's own Jira issues on its product's shared release branch (integrations/client_rules.py).
+// kind: 'project' (every issue of it), 'source' (a Source Client value) or 'issue' (added or imported by hand).
+const rulesUrl = (id) => `/api/integrations/products/${id}/jira-rules`;
+export const getJiraRules = (id) => apiFetch(rulesUrl(id));
+export const addJiraRules = (id, kind, values, text) =>
+  apiFetch(rulesUrl(id), { method: 'POST', json: { kind, values, ...(text ? { text } : {}) } });
+export const removeJiraRule = (id, ruleId) => apiFetch(`${rulesUrl(id)}/${ruleId}`, { method: 'DELETE' });
+export const removeAllJiraIssues = (id) => apiFetch(`${rulesUrl(id)}/0?kind=issue`, { method: 'DELETE' });

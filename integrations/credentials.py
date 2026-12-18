@@ -1,4 +1,4 @@
-"""Jira / Bitbucket connection settings: entered by an admin on Settings → Integrations, or else taken from .env.
+"""Jira / Bitbucket / GitHub connection settings: entered by an admin on Settings → Integrations, or else taken from .env.
 
 A value saved in the app (table integration_credential) wins over the .env value of the same name; clearing it in
 the app falls back to .env again. Values are encrypted with a key derived from APP_SECRET_KEY, and secrets (the
@@ -28,7 +28,9 @@ FIELDS = [
     ("BITBUCKET_WORKSPACE", "Bitbucket workspace", False),
     ("BITBUCKET_EMAIL", "Bitbucket account email", False),
     ("BITBUCKET_API_TOKEN", "Bitbucket API token", True),
-    ("BITBUCKET_ACCESS_TOKEN", "Bitbucket access token (instead of email + API token)", True),
+    ("BITBUCKET_ACCESS_TOKEN", "Bitbucket access token", True),
+    ("GITHUB_TOKEN", "GitHub token", True),
+    ("ANTHROPIC_API_KEY", "Anthropic API key (AI)", True),
 ]
 NAMES = [name for name, _, _ in FIELDS]
 SECRETS = {name for name, _, secret in FIELDS if secret}

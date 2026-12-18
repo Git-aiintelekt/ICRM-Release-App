@@ -2,6 +2,9 @@ import { useEffect, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { getAuthOptions } from '../services/authService';
 import { Link, navigate } from '../lib/router';
+import { startPage } from '../lib/navigation';
+import { hideLoginSplash, showLoginSplash } from '../lib/loginSplash';
+import PasswordInput from '../components/PasswordInput';
 
 function safeNext(search) {
   const next = new URLSearchParams(search).get('next');
@@ -33,20 +36,49 @@ function LoginPage({ search }) {
     event.preventDefault();
     setError(null);
     setSubmitting(true);
+    showLoginSplash(isSignIn ? 'Signing you in…' : 'Creating your account…');
     try {
       const user = isSignIn
         ? await login(email, password)
         : await register(email, password, displayName);
-      // The release manager (admin) starts on the Dashboard; everyone else on the release notes.
-      navigate(safeNext(search) ?? (user.isAdmin ? '/dashboard' : '/'), { replace: true });
+      // The release manager (admin) starts on the Dashboard (unless it's turned off); everyone else on the release notes.
+      navigate(safeNext(search) ?? startPage(user), { replace: true });
+      hideLoginSplash();
     } catch (err) {
+      hideLoginSplash({ immediately: true });
       setError(err.message);
       setSubmitting(false);
     }
   };
 
   return (
-    <div className="page auth-page">
+    <div className="page auth-page auth-page-split">
+      <aside className="auth-showcase" aria-hidden="true">
+        <svg className="auth-showcase-art" viewBox="0 0 320 200" fill="none">
+          {/* A release timeline: shipped versions, the current one, the next one planned. */}
+          <path d="M20 150 C 90 150, 110 60, 180 60 S 270 40, 300 30" stroke="currentColor" strokeOpacity="0.35"
+            strokeWidth="2" strokeDasharray="6 6" />
+          <circle cx="40" cy="150" r="9" fill="currentColor" fillOpacity="0.55" />
+          <circle cx="110" cy="118" r="9" fill="currentColor" fillOpacity="0.7" />
+          <circle cx="180" cy="60" r="14" fill="currentColor" />
+          <path d="M173 60 l5 5 l10 -11" stroke="#23308f" strokeWidth="3" strokeLinecap="round"
+            strokeLinejoin="round" />
+          <circle cx="300" cy="30" r="9" stroke="currentColor" strokeWidth="2" strokeDasharray="3 3" />
+          <rect x="196" y="92" width="104" height="58" rx="10" fill="currentColor" fillOpacity="0.14" />
+          <rect x="210" y="106" width="60" height="6" rx="3" fill="currentColor" fillOpacity="0.8" />
+          <rect x="210" y="120" width="76" height="5" rx="2.5" fill="currentColor" fillOpacity="0.45" />
+          <rect x="210" y="132" width="48" height="5" rx="2.5" fill="currentColor" fillOpacity="0.45" />
+        </svg>
+        <p className="auth-showcase-kicker">Release Manager</p>
+        <blockquote className="auth-showcase-quote">
+          “Ship it, note it, share it. Every release tells a story — make sure your clients can read it.”
+        </blockquote>
+        <ul className="auth-showcase-points">
+          <li>Release notes for every product and client you add</li>
+          <li>Built from Jira issues and Bitbucket or GitHub release branches</li>
+          <li>One public link per product for your clients</li>
+        </ul>
+      </aside>
       <div className="auth-card">
         <h1>{isSignIn ? 'Sign in' : 'Create an account'}</h1>
         <p className="auth-lede">
@@ -72,7 +104,7 @@ function LoginPage({ search }) {
             <span>Email</span>
             <input
               className="input"
-              type={isSignIn ? 'text' : 'email'}
+              type="email"
               inputMode="email"
               value={email}
               onChange={(event) => setEmail(event.target.value)}
@@ -85,14 +117,12 @@ function LoginPage({ search }) {
           </label>
           <label className="field">
             <span>Password</span>
-            <input
-              className="input"
-              type="password"
+            <PasswordInput
               value={password}
               onChange={(event) => setPassword(event.target.value)}
               autoComplete={isSignIn ? 'current-password' : 'new-password'}
               required
-              minLength={8}
+              minLength={isSignIn ? undefined : 8}
             />
             {!isSignIn && <small className="field-hint">At least 8 characters.</small>}
           </label>

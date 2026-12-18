@@ -109,7 +109,7 @@ DEFAULT_AUTO_FIELD = "django.db.models.AutoField"
 # ---- Users: the existing app_user table ----
 
 AUTH_USER_MODEL = "accounts.AppUser"
-AUTHENTICATION_BACKENDS = ["accounts.backends.EmailOrUsernameBackend"]
+AUTHENTICATION_BACKENDS = ["accounts.backends.EmailBackend"]
 # Same PBKDF2 format as python-backend, so existing passwords keep working in both.
 PASSWORD_HASHERS = ["accounts.hashers.LegacyPBKDF2Hasher"]
 LOGIN_URL = "admin:login"
@@ -118,6 +118,8 @@ APP_SECRET_KEY = env("APP_SECRET_KEY") or SECRET_KEY
 TOKEN_TTL_SECONDS = int(env("TOKEN_TTL_SECONDS", str(8 * 60 * 60)))
 PASSWORD_RESET_TTL_SECONDS = int(env("PASSWORD_RESET_TTL_SECONDS", str(30 * 60)))
 APP_BASE_URL = env("APP_BASE_URL", "http://localhost:8000").rstrip("/")
+# The email the default admin account signs in with (manage.py setup creates it when there are no users).
+DEFAULT_ADMIN_EMAIL = env("DEFAULT_ADMIN_EMAIL", "admin@aiintelekt.com").strip().lower()
 
 # ---- API ----
 
@@ -138,6 +140,7 @@ REST_FRAMEWORK = {
         "register": env("THROTTLE_REGISTER", "5/hour"),
         "password_reset": env("THROTTLE_PASSWORD_RESET", "5/hour"),
         "public_read": env("THROTTLE_PUBLIC", "60/min"),
+        "ai": env("THROTTLE_AI", "60/hour"),  # per signed-in user: AI answers cost money
     },
     # 0 = use the connection's address and ignore X-Forwarded-For (which a client can fake). Behind one
     # proxy (IIS / nginx) set NUM_PROXIES=1 so the real client address is used.
@@ -204,6 +207,9 @@ JIRA_CLOSED_STATUSES = env_list("JIRA_CLOSED_STATUSES", "Closed,Done")
 # Optional "app version=Jira fix version|another fix version;..." pairs for release-wise summaries.
 # Without it, summaries are listed by the fix version names Jira actually has.
 JIRA_FIX_VERSION_MAP = env("JIRA_FIX_VERSION_MAP", "")
+# The Jira field that names an issue's client (a client's "Source Client" rules match its value): its name, or its
+# id (customfield_10050).
+JIRA_SOURCE_CLIENT_FIELD = env("JIRA_SOURCE_CLIENT_FIELD", "Source Client").strip()
 
 BITBUCKET_API_URL = env("BITBUCKET_API_URL", "https://api.bitbucket.org/2.0").rstrip("/")
 BITBUCKET_WORKSPACE = env("BITBUCKET_WORKSPACE", "")
@@ -213,6 +219,18 @@ BITBUCKET_REPOSITORIES = env_list("BITBUCKET_REPOSITORIES", "icrm-base-framework
 BITBUCKET_EMAIL = env("BITBUCKET_EMAIL", "")
 BITBUCKET_API_TOKEN = env("BITBUCKET_API_TOKEN", "")
 BITBUCKET_ACCESS_TOKEN = env("BITBUCKET_ACCESS_TOKEN", "")
+# GitHub repositories (owner/name) are added in the app, or listed in BITBUCKET_REPOSITORIES. GITHUB_TOKEN: a
+# fine-grained token with read access to Contents, Metadata and Pull requests (or a classic token with "repo").
+# GITHUB_API_URL: https://<host>/api/v3 for GitHub Enterprise Server.
+GITHUB_API_URL = env("GITHUB_API_URL", "https://api.github.com").rstrip("/")
+GITHUB_TOKEN = env("GITHUB_TOKEN", "")
+
+# ---- AI (Claude, releases/services/ai_assistant.py): the Release assistant and writing help ----
+# The key can also be entered in Settings → Integrations (saved encrypted). Without one, AI features are hidden.
+ANTHROPIC_API_KEY = env("ANTHROPIC_API_KEY", "")
+AI_MODEL = env("AI_MODEL", "claude-opus-5-5").strip()
+# Local development only: use the SDK's own sign-in (`ant auth login`) when no key is set.
+AI_USE_LOCAL_SIGN_IN = env("AI_USE_LOCAL_SIGN_IN", "false").strip().lower() == "true"
 
 INTEGRATION_TIMEOUT_SECONDS = int(env("INTEGRATION_TIMEOUT_SECONDS", "15"))
 INTEGRATION_CACHE_SECONDS = int(env("INTEGRATION_CACHE_SECONDS", "300"))

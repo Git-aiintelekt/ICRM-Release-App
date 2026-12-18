@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { ApiState, HealthPanel, HeroStats, NotConfigured, serviceHealth } from '../components/IntegrationUI';
+import { ApiState, HeroStats, NotConfigured, serviceHealth } from '../components/IntegrationUI';
 import { SkeletonCards } from '../components/Spinner';
 import { formatDateTime, formatNumber, useApi } from '../lib/integrationData';
 import { getDashboard } from '../services/integrationsService';
@@ -69,7 +69,7 @@ function ReleaseTickets({ rows }) {
       <>
         <TicketCards issues={NO_COUNTS} bugs={NO_COUNTS} />
         <p className="cell-sub dashboard-footnote">
-          No release branch is published yet. Publish a version from Import / Export → Draft from Bitbucket and these
+          No release branch is published yet. Publish a version from Import / Export → Draft from a release branch and these
           counts show its Jira issues.
         </p>
       </>
@@ -88,14 +88,13 @@ function ReleaseTickets({ rows }) {
         </select>
       </label>
       <TicketCards issues={row.issues} bugs={row.bugs} />
-      <p className="cell-sub dashboard-footnote">
-        {row.source === 'published'
-          ? `Bitbucket couldn't be read (${row.bitbucketError}), so these are the Jira issues saved when ${row.version} was published, with their live status in Jira.`
-          : `The Jira issues in the commits of ${branchNames(row)} (${row.branches.map((b) => b.repository).join(', ')}) that aren't on the previous version's branch, read from Bitbucket now, with their live status in Jira.`}
-        {row.commitsCut && ' Only the newest 5,000 commits of a repository were read.'}
-        {row.notFound > 0 &&
-          ` Not counted: ${row.notFoundKeys.join(', ')}${row.notFound > row.notFoundKeys.length ? ' …' : ''}, mentioned in commits but not found in Jira (a typo in the commit message, or not visible to the Jira account).`}
-      </p>
+      {/* Only when Bitbucket couldn't be read: the counts are then the issues saved at publishing. */}
+      {row.source === 'published' && (
+        <p className="cell-sub dashboard-footnote">
+          Bitbucket couldn&apos;t be read ({row.bitbucketError}), so these are the Jira issues saved when {row.version} was
+          published.
+        </p>
+      )}
     </>
   );
 }
@@ -139,7 +138,7 @@ function ReleaseBranchTable({ rows }) {
 function dashboardStats(data) {
   const rows = data.releaseBranches?.data ?? [];
   const latest = rows[0];
-  const services = [data.status.jira, data.status.bitbucket];
+  const services = [data.status.jira, data.status.bitbucket, ...(data.status.github?.used ? [data.status.github] : [])];
   const connected = services.filter((s) => serviceHealth(s).healthy).length;
   return [
     { label: 'Releases', value: formatNumber(rows.length), sub: 'published' },
@@ -180,7 +179,6 @@ function DashboardPage() {
     <div className="page dashboard-page">
       <section className="page-hero page-hero-split">
         <div className="hero-text">
-          <p className="eyebrow">Overview</p>
           <h1>Dashboard</h1>
           <p className="page-lede">Live Jira ticket counts of the published release branches.</p>
         </div>
@@ -213,11 +211,6 @@ function DashboardPage() {
                 <ReleaseBranchTable rows={data.releaseBranches.data} />
               </section>
             )}
-
-            <section className="dashboard-section">
-              <h2>Integration health</h2>
-              <HealthPanel status={data.status} />
-            </section>
           </>
         )}
       </ApiState>

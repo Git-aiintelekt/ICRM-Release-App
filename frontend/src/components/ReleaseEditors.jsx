@@ -1,4 +1,8 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { useProduct } from '../context/ProductContext';
+import { writeEmailMessage, writeReleaseSummary } from '../services/aiService';
+import AiButton from './AiButton';
 import { CATEGORIES, CATEGORY_ORDER } from '../lib/releaseFormat';
 import * as edit from '../services/adminReleaseEditService';
 import ScreenshotMedia from './ScreenshotMedia';
@@ -98,7 +102,17 @@ export function ReleaseDetailsEditor({ release, onSaved, onDeleted, onClose }) {
           <input className="input" type="date" value={form.releaseDate} onChange={set('releaseDate')} required />
         </label>
         <label className="field field-wide">
-          <span>Summary</span>
+          <span className="label-with-action">
+            Summary
+            <AiButton
+              label="Write summary & highlights"
+              confirmReplace={form.summary.trim() || form.highlights.trim() ? 'Replace the summary and highlights with an AI draft?' : null}
+              write={async () => {
+                const result = await writeReleaseSummary({ releaseId: release.id });
+                setForm((current) => ({ ...current, summary: result.summary, highlights: result.highlights.join('\n') }));
+              }}
+            />
+          </span>
           <textarea className="input" rows={3} value={form.summary} onChange={set('summary')} maxLength={1000} />
         </label>
       </div>
@@ -436,13 +450,399 @@ const DELIVERY_NOTES = {
   console: 'Printed in the server console (no mail server configured: not delivered)',
 };
 
-// Admins: email this release's notes as an attached HTML file, or download that file.
+const EMAIL_RE = /^[^@\s,;]+@[^@\s,;]+\.[^@\s,;]+$/;
+
+// To or Cc: the chosen addresses as chips, and a dropdown of the product's or client's saved addresses (type to
+// filter, or type a new address and press Enter or a comma). "+" opens the address book.
+function AddressPicker({ id, label, saved, value, onChange, onAddSaved, required, disabled }) {
+  const [text, setText] = useState('');
+  const [open, setOpen] = useState(false);
+  const [error, setError] = useState(null);
+  const options = saved.filter((c) => !value.includes(c.email) && c.email.includes(text.trim().toLowerCase()));
+
+  const addTyped = (raw) => {
+    const parts = splitAddresses(raw);
+    if (!parts.length) return true;
+    const wrong = parts.filter((a) => !EMAIL_RE.test(a));
+    if (wrong.length) {
+      setError(`Not an email address: ${wrong.join(', ')}`);
+      return false;
+    }
+    onChange([...new Set([...value, ...parts.map((a) => a.toLowerCase())])]);
+    setText('');
+    setError(null);
+    return true;
+  };
+  const onKey = (event) => {
+    if (['Enter', ',', ';'].includes(event.key) && text.trim()) {
+      event.preventDefault();
+      addTyped(text);
+    } else if (event.key === 'Backspace' && !text && value.length) {
+      onChange(value.slice(0, -1));
+    } else if (event.key === 'Escape') {
+      setOpen(false);
+    }
+  };
+
+  return (
+    <div className="field address-field">
+      <div className="address-label">
+        <label htmlFor={id}>{label}</label>
+        <button type="button" className="address-add" onClick={onAddSaved} disabled={disabled} title="Add or remove saved addresses" aria-label={`Saved ${label} addresses`}>
+          +
+        </button>
+      </div>
+      <div className={open ? 'address-box open' : 'address-box'}>
+        {value.map((address) => (
+          <span key={address} className="address-chip">
+            {address}
+            <button type="button" onClick={() => onChange(value.filter((a) => a !== address))} disabled={disabled} aria-label={`Remove ${address}`}>
+              ×
+            </button>
+          </span>
+        ))}
+        <input
+          id={id}
+          className="address-input"
+          value={text}
+          disabled={disabled}
+          placeholder={value.length ? '' : saved.length ? 'Pick saved addresses or type one…' : 'name@company.com'}
+          onChange={(event) => {
+            setText(event.target.value);
+            setOpen(true);
+          }}
+          onFocus={() => setOpen(true)}
+          onBlur={() => {
+            window.setTimeout(() => setOpen(false), 150); // a click on an option lands first
+            if (text.trim()) addTyped(text);
+          }}
+          onKeyDown={onKey}
+          required={required && !value.length}
+          autoComplete="off"
+        />
+        {open && saved.length > 0 && (
+          <ul className="address-menu" role="listbox">
+            {options.length > 1 && (
+              <li>
+                <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => onChange([...value, ...options.map((c) => c.email)])}>
+                  <strong>All {text.trim() ? 'matching' : 'saved'} ({options.length})</strong>
+                </button>
+              </li>
+            )}
+            {options.map((c) => (
+              <li key={c.id}>
+                <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => onChange([...value, c.email])}>
+                  {c.email}
+                </button>
+              </li>
+            ))}
+            {!options.length && <li className="address-menu-empty">{value.length ? 'Every saved address is chosen' : 'No saved address matches'}</li>}
+          </ul>
+        )}
+      </div>
+      {error && <p className="form-error">{error}</p>}
+    </div>
+  );
+}
+
+// The address book: add addresses to the product's or client's saved To or Cc list, or forget saved ones.
+function AddressBook({ kind, who, saved, onKind, onSaved, onClose }) {
+  const [text, setText] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+  const list = saved[kind];
+  const typed = splitAddresses(text);
+  const wrong = typed.filter((a) => !EMAIL_RE.test(a));
+
+  const run = async (call) => {
+    setBusy(true);
+    setError(null);
+    try {
+      onSaved(await call());
+      return true;
+    } catch (err) {
+      setError(err.message);
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  };
+  const add = async (event) => {
+    event.preventDefault();
+    if (typed.length && !wrong.length && (await run(() => edit.saveEmailContacts(kind, typed)))) setText('');
+  };
+
+  useEffect(() => {
+    const onEsc = (event) => event.key === 'Escape' && onClose();
+    window.addEventListener('keydown', onEsc);
+    return () => window.removeEventListener('keydown', onEsc);
+  }, [onClose]);
+
+  // On <body>, so no card around the form can clip or shift it.
+  return createPortal(
+    <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
+      <div className="modal" role="dialog" aria-modal="true" aria-labelledby="address-book-title">
+        <div className="modal-head">
+          <h3 id="address-book-title">Saved addresses of {who}</h3>
+          <button type="button" className="modal-close" onClick={onClose} aria-label="Close">
+            ×
+          </button>
+        </div>
+        <div className="tabs modal-tabs" role="tablist">
+          {['to', 'cc'].map((k) => (
+            <button key={k} type="button" role="tab" aria-selected={kind === k} className={kind === k ? 'tab active' : 'tab'} onClick={() => onKind(k)}>
+              {k === 'to' ? 'To' : 'Cc'} ({saved[k].length})
+            </button>
+          ))}
+        </div>
+        {/* A div, not a form: in React's tree this popup is still inside the email form. */}
+        <div className="modal-body">
+          <label className="field">
+            <span>Add {kind === 'to' ? 'To' : 'Cc'} addresses (separate with commas or new lines)</span>
+            <textarea
+              className="input"
+              rows={3}
+              value={text}
+              onChange={(event) => setText(event.target.value)}
+              placeholder="ops@client.com, lead@client.com"
+              autoFocus
+            />
+          </label>
+          {wrong.length > 0 && <p className="form-error">Not an email address: {wrong.join(', ')}</p>}
+          <div className="modal-actions">
+            <button type="button" className="button button-primary" onClick={add} disabled={busy || !typed.length || wrong.length > 0}>
+              {busy ? 'Saving…' : `Save ${typed.length || ''} address${typed.length === 1 ? '' : 'es'}`}
+            </button>
+          </div>
+          {error && <p className="form-error">{error}</p>}
+          <ul className="address-book-list">
+            {list.map((c) => (
+              <li key={c.id}>
+                <span>{c.email}</span>
+                <button
+                  type="button"
+                  className="button button-ghost"
+                  disabled={busy}
+                  onClick={() => window.confirm(`Remove ${c.email} from ${who}'s saved ${kind === 'to' ? 'To' : 'Cc'} addresses?`) && run(() => edit.removeEmailContact(c.id))}
+                >
+                  Remove
+                </button>
+              </li>
+            ))}
+            {!list.length && <li className="cell-sub">No saved {kind === 'to' ? 'To' : 'Cc'} addresses yet.</li>}
+          </ul>
+        </div>
+        <div className="modal-foot">
+          <button type="button" className="button button-secondary" onClick={onClose}>
+            Done
+          </button>
+        </div>
+      </div>
+    </div>,
+    document.body
+  );
+}
+
+const MESSAGES_PER_PAGE = 10;
+
+// Saved messages (shared by every product): a grid of 10 per page; search, sort, click a row to use it, add, edit or
+// delete them.
+function MessageBook({ templates, current, onUse, onSaved, onClose }) {
+  const [query, setQuery] = useState('');
+  const [editing, setEditing] = useState(null); // null, 'new', or a template id
+  const [name, setName] = useState('');
+  const [text, setText] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+  const [page, setPage] = useState(1);
+  const [sort, setSort] = useState({ key: 'name', asc: true });
+  const q = query.trim().toLowerCase();
+  const matching = templates
+    .filter((t) => !q || t.name.toLowerCase().includes(q) || t.message.toLowerCase().includes(q))
+    .sort((a, b) => (sort.asc ? 1 : -1) * a[sort.key].localeCompare(b[sort.key], undefined, { sensitivity: 'base' }));
+  const pages = Math.max(1, Math.ceil(matching.length / MESSAGES_PER_PAGE));
+  const currentPage = Math.min(page, pages);
+  const shown = matching.slice((currentPage - 1) * MESSAGES_PER_PAGE, currentPage * MESSAGES_PER_PAGE);
+  const sortBy = (key) => setSort((s) => ({ key, asc: s.key === key ? !s.asc : true }));
+  const arrow = (key) => (sort.key === key ? (sort.asc ? ' ▲' : ' ▼') : '');
+
+  useEffect(() => {
+    const onEsc = (event) => event.key === 'Escape' && onClose();
+    window.addEventListener('keydown', onEsc);
+    return () => window.removeEventListener('keydown', onEsc);
+  }, [onClose]);
+
+  const startNew = (fromCurrent) => {
+    setEditing('new');
+    setName('');
+    setText(fromCurrent ? current : '');
+    setError(null);
+  };
+  const startEdit = (t) => {
+    setEditing(t.id);
+    setName(t.name);
+    setText(t.message);
+    setError(null);
+  };
+  const run = async (call) => {
+    setBusy(true);
+    setError(null);
+    try {
+      onSaved(await call());
+      return true;
+    } catch (err) {
+      setError(err.message);
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  };
+  const save = async () => {
+    const ok = await run(() =>
+      editing === 'new' ? edit.addEmailTemplate(name.trim(), text) : edit.updateEmailTemplate(editing, name.trim(), text)
+    );
+    if (ok) setEditing(null);
+  };
+  const remove = (t) =>
+    window.confirm(`Delete the saved message "${t.name}" for everyone?`) && run(() => edit.removeEmailTemplate(t.id));
+
+  return createPortal(
+    <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
+      <div className="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="message-book-title">
+        <div className="modal-head">
+          <h3 id="message-book-title">Saved messages ({templates.length})</h3>
+          <button type="button" className="modal-close" onClick={onClose} aria-label="Close">
+            ×
+          </button>
+        </div>
+        <div className="modal-body">
+          {editing ? (
+            <div className="message-editor">
+              <label className="field">
+                <span>Name</span>
+                <input className="input" value={name} onChange={(event) => setName(event.target.value)} maxLength={100} placeholder="e.g. Monthly release – client" autoFocus />
+              </label>
+              <label className="field">
+                <span>Message</span>
+                <textarea className="input" rows={6} value={text} onChange={(event) => setText(event.target.value)} maxLength={2000} />
+              </label>
+              <div className="modal-actions">
+                <button type="button" className="button button-ghost" onClick={() => setEditing(null)} disabled={busy}>
+                  Cancel
+                </button>
+                <button type="button" className="button button-primary" onClick={save} disabled={busy || !name.trim() || !text.trim()}>
+                  {busy ? 'Saving…' : editing === 'new' ? 'Save message' : 'Save changes'}
+                </button>
+              </div>
+            </div>
+          ) : (
+            <>
+              <div className="message-toolbar">
+                <input className="input" type="search" value={query} onChange={(event) => { setQuery(event.target.value); setPage(1); }} placeholder="Search saved messages…" aria-label="Search saved messages" autoFocus />
+                <button type="button" className="button button-primary" onClick={() => startNew(false)}>
+                  + New message
+                </button>
+                {current.trim() && (
+                  <button type="button" className="button button-secondary" onClick={() => startNew(true)} title="Save the message typed in the email as a new saved message">
+                    Save the typed one
+                  </button>
+                )}
+              </div>
+              <div className="msg-grid" role="table" aria-label="Saved messages">
+                <div className="msg-grid-row msg-grid-head" role="row">
+                  <button type="button" role="columnheader" onClick={() => sortBy('name')}>
+                    Name{arrow('name')}
+                  </button>
+                  <button type="button" role="columnheader" onClick={() => sortBy('message')}>
+                    Message{arrow('message')}
+                  </button>
+                  <span role="columnheader" className="msg-grid-actions-head">
+                    Actions
+                  </span>
+                </div>
+                {shown.map((t) => (
+                  <div key={t.id} className="msg-grid-row" role="row" onClick={() => onUse(t)} title="Click to use this message">
+                    <span role="cell" className="msg-grid-name">
+                      {t.name}
+                    </span>
+                    <span role="cell" className="msg-grid-text">
+                      {t.message}
+                    </span>
+                    <span role="cell" className="msg-grid-actions" onClick={(event) => event.stopPropagation()}>
+                      <button type="button" className="grid-btn grid-btn-primary" onClick={() => onUse(t)} disabled={busy}>
+                        Use
+                      </button>
+                      <button type="button" className="grid-btn" onClick={() => startEdit(t)} disabled={busy}>
+                        Edit
+                      </button>
+                      <button type="button" className="grid-btn grid-btn-danger" onClick={() => remove(t)} disabled={busy}>
+                        Delete
+                      </button>
+                    </span>
+                  </div>
+                ))}
+                {!shown.length && (
+                  <div className="msg-grid-empty">{templates.length ? 'No saved message matches.' : 'No saved messages yet: click + New message.'}</div>
+                )}
+              </div>
+              <div className="msg-grid-pager">
+                <span>
+                  {matching.length ? `${(currentPage - 1) * MESSAGES_PER_PAGE + 1}–${Math.min(currentPage * MESSAGES_PER_PAGE, matching.length)} of ${matching.length}` : '0 of 0'}
+                </span>
+                <div>
+                  <button type="button" onClick={() => setPage(1)} disabled={currentPage === 1} aria-label="First page">
+                    «
+                  </button>
+                  <button type="button" onClick={() => setPage(currentPage - 1)} disabled={currentPage === 1} aria-label="Previous page">
+                    ‹
+                  </button>
+                  <span>
+                    Page {currentPage} of {pages}
+                  </span>
+                  <button type="button" onClick={() => setPage(currentPage + 1)} disabled={currentPage === pages} aria-label="Next page">
+                    ›
+                  </button>
+                  <button type="button" onClick={() => setPage(pages)} disabled={currentPage === pages} aria-label="Last page">
+                    »
+                  </button>
+                </div>
+              </div>
+            </>
+          )}
+          {error && <p className="form-error">{error}</p>}
+        </div>
+      </div>
+    </div>,
+    document.body
+  );
+}
+
+// Admins: email this release's notes as an attached HTML file, or download that file. To and Cc offer the selected
+// product's or client's saved addresses (the + opens its address book); saved messages (shared by every product)
+// fill the message.
 export function ReleaseEmailPanel({ release, onClose }) {
-  const [form, setForm] = useState({ to: '', cc: '', message: '' });
+  const { product } = useProduct();
+  const [to, setTo] = useState([]);
+  const [cc, setCc] = useState([]);
+  const [message, setMessage] = useState('');
+  const [saved, setSaved] = useState({ to: [], cc: [], templates: [] });
+  const [book, setBook] = useState(null); // 'to' | 'cc' while the address book is open
+  const [messages, setMessages] = useState(false); // the saved-messages popup is open
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   const [result, setResult] = useState(null);
-  const set = (key) => (event) => setForm((current) => ({ ...current, [key]: event.target.value }));
+  const who = product?.label ?? 'this product';
+
+  useEffect(() => {
+    let live = true;
+    edit
+      .getEmailSettings()
+      .then((data) => live && setSaved(data))
+      .catch((err) => live && setError(err.message));
+    return () => {
+      live = false;
+    };
+  }, [product?.id]);
 
   const run = async (call) => {
     setBusy(true);
@@ -460,34 +860,41 @@ export function ReleaseEmailPanel({ release, onClose }) {
   const send = async (event) => {
     event.preventDefault();
     setResult(null);
-    const sent = await run(() =>
-      edit.emailReleaseNotes(release.id, { to: splitAddresses(form.to), cc: splitAddresses(form.cc), message: form.message })
-    );
-    if (sent) {
-      setResult(sent);
-      setForm((current) => ({ ...current, to: '', cc: '' }));
+    if (!to.length) {
+      setError('Choose or type at least one To address.');
+      return;
     }
+    const sent = await run(() => edit.emailReleaseNotes(release.id, { to, cc: cc.filter((a) => !to.includes(a)), message }));
+    if (sent) setResult(sent);
+  };
+
+  const pickMessage = (t) => {
+    setMessage(t.message);
+    setMessages(false);
   };
 
   return (
-    <form className="edit-panel" onSubmit={send}>
+    <form className="edit-panel email-form" onSubmit={send}>
       <p className="field-hint">
         The notes for version {release.version} are attached as an HTML file, with a plain-text copy in the email
         and a link to this page for screenshots.
       </p>
-      <div className="review-meta review-meta-wide">
-        <label className="field field-wide">
-          <span>To (separate addresses with commas)</span>
-          <input className="input" type="text" value={form.to} onChange={set('to')} required placeholder="name@company.com" />
-        </label>
-        <label className="field field-wide">
-          <span>Cc (optional)</span>
-          <input className="input" type="text" value={form.cc} onChange={set('cc')} />
-        </label>
-        <label className="field field-wide">
-          <span>Message (optional, shown above the notes)</span>
-          <textarea className="input" rows={3} value={form.message} onChange={set('message')} maxLength={2000} />
-        </label>
+      <AddressPicker id="email-to" label="To" saved={saved.to} value={to} onChange={setTo} onAddSaved={() => setBook('to')} required disabled={busy} />
+      <AddressPicker id="email-cc" label="Cc (optional)" saved={saved.cc} value={cc} onChange={setCc} onAddSaved={() => setBook('cc')} disabled={busy} />
+      <div className="field">
+        <div className="address-label">
+          <label htmlFor="email-message">Message (optional, shown above the notes)</label>
+          <button type="button" className="address-add" onClick={() => setMessages(true)} disabled={busy} title="Saved messages: use, add or edit" aria-label="Saved messages">
+            +
+          </button>
+          {saved.templates.length > 0 && <span className="cell-sub">{saved.templates.length} saved</span>}
+          <AiButton
+            confirmReplace={message.trim() ? 'Replace the message with an AI draft?' : null}
+            write={async () => setMessage((await writeEmailMessage(release.id)).message)}
+            disabled={busy}
+          />
+        </div>
+        <textarea id="email-message" className="input" rows={4} value={message} onChange={(event) => setMessage(event.target.value)} maxLength={2000} />
       </div>
       {error && (
         <p className="form-error" role="alert">
@@ -508,9 +915,13 @@ export function ReleaseEmailPanel({ release, onClose }) {
           Close
         </button>
         <button type="submit" className="button button-primary" disabled={busy}>
-          {busy ? 'Working…' : 'Send email'}
+          {busy ? 'Working…' : `Send email${to.length ? ` to ${new Set([...to, ...cc]).size}` : ''}`}
         </button>
       </div>
+      {messages && (
+        <MessageBook templates={saved.templates} current={message} onUse={pickMessage} onSaved={setSaved} onClose={() => setMessages(false)} />
+      )}
+      {book && <AddressBook kind={book} who={who} saved={saved} onKind={setBook} onSaved={setSaved} onClose={() => setBook(null)} />}
     </form>
   );
 }

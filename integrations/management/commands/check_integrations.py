@@ -1,9 +1,10 @@
-"""Test the live Jira Cloud and Bitbucket Cloud connections, read-only, with the credentials saved on
+"""Test the live Jira Cloud, Bitbucket Cloud and GitHub connections, read-only, with the credentials saved on
 Settings → Integrations (or, where none are saved there, the ones in .env).
 
     .venv\\Scripts\\python manage.py check_integrations            # both
     .venv\\Scripts\\python manage.py check_integrations --jira     # Jira only
     .venv\\Scripts\\python manage.py check_integrations --bitbucket
+    .venv\\Scripts\\python manage.py check_integrations --github
 
 Prints which settings are present (never their values), the Jira account name, per-project access, issue counts,
 status/issue-type names and fix version names (to write JIRA_FIX_VERSION_MAP), and per-repository Bitbucket access.
@@ -12,12 +13,13 @@ Only read calls are made. Jira and Bitbucket are checked separately: a working J
 from django.conf import settings
 from django.core.management.base import BaseCommand
 
-from integrations import bitbucket_client, credentials, jira_client
+from integrations import bitbucket_client, credentials, github_client, jira_client
 from integrations.bitbucket_client import BitbucketClient
+from integrations.github_client import GitHubClient
 from integrations.http import IntegrationError, NotFoundUpstream
 from integrations.jira_client import JiraClient
 
-SECRET_SETTINGS = {"JIRA_API_TOKEN", "BITBUCKET_API_TOKEN", "BITBUCKET_ACCESS_TOKEN"}
+SECRET_SETTINGS = {"JIRA_API_TOKEN", "BITBUCKET_API_TOKEN", "BITBUCKET_ACCESS_TOKEN", "GITHUB_TOKEN"}
 
 
 def status(exc) -> str:
@@ -25,19 +27,23 @@ def status(exc) -> str:
 
 
 class Command(BaseCommand):
-    help = "Read-only test of the configured Jira and Bitbucket connections (secrets are never printed)."
+    help = "Read-only test of the configured Jira, Bitbucket and GitHub connections (secrets are never printed)."
 
     def add_arguments(self, parser):
         parser.add_argument("--jira", action="store_true", help="Check Jira only.")
         parser.add_argument("--bitbucket", action="store_true", help="Check Bitbucket only.")
+        parser.add_argument("--github", action="store_true", help="Check GitHub only.")
 
     def handle(self, *args, **options):
-        both = not options["jira"] and not options["bitbucket"]
+        every = not options["jira"] and not options["bitbucket"] and not options["github"]
         ok = True
-        if both or options["jira"]:
+        if every or options["jira"]:
             ok &= self.check_jira()
-        if both or options["bitbucket"]:
+        if every or options["bitbucket"]:
             ok &= self.check_bitbucket()
+        # Every check includes GitHub only once it is set up or has repositories.
+        if options["github"] or (every and (github_client.is_configured() or github_client.own_repositories())):
+            ok &= self.check_github()
         self.stdout.write("")
         self.stdout.write(self.style.SUCCESS("All requested checks passed.") if ok else self.style.ERROR("Some checks failed (see above)."))
 
@@ -121,7 +127,7 @@ class Command(BaseCommand):
             return self.result(False, "Not configured. Missing: " + ", ".join(bitbucket_client.missing_settings()))
         client = BitbucketClient()
         ok = True
-        for slug in bitbucket_client.repositories():
+        for slug in bitbucket_client.own_repositories():
             try:
                 repo = client.repository(slug)
                 ok &= self.result(True, f"{repo['fullName']}: repository read (main branch {repo['mainBranch']})")
@@ -131,4 +137,30 @@ class Command(BaseCommand):
                 ok &= self.result(True, f"{slug}: pull requests read")
             except IntegrationError as exc:
                 ok &= self.result(False, f"{slug}: {exc}")
+        return ok
+
+    # ---- GitHub ----
+
+    def check_github(self) -> bool:
+        self.stdout.write(self.style.MIGRATE_HEADING("GitHub (checked separately)"))
+        self.setting("GITHUB_API_URL")
+        self.setting("GITHUB_TOKEN")
+        if not github_client.is_configured():
+            return self.result(False, "Not configured. Missing: " + ", ".join(github_client.missing_settings()))
+        client = GitHubClient()
+        try:
+            account = client.check().get("account")
+            ok = self.result(True, f"Token accepted (account {account or 'unknown'})")
+        except IntegrationError as exc:
+            return self.result(False, f"Token check: {exc}{status(exc)}")
+        for name in github_client.own_repositories():
+            try:
+                repo = client.repository(name)
+                ok &= self.result(True, f"{repo['fullName']}: repository read (default branch {repo['mainBranch']})")
+                commits = client.commits(name, limit=1)["values"]
+                ok &= self.result(True, f"{name}: commits read" + (f" (latest {commits[0]['shortHash']}, {commits[0]['date']})" if commits else ""))
+                client.pull_requests(name, limit=1)
+                ok &= self.result(True, f"{name}: pull requests read")
+            except IntegrationError as exc:
+                ok &= self.result(False, f"{name}: {exc}{status(exc)}")
         return ok

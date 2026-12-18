@@ -16,6 +16,13 @@ export function getBitbucketVersions() {
 }
 
 // A draft in the same shape as parseReleaseDocument(), from the version's commits and their Jira issues.
-export function draftFromBitbucket(version) {
-  return apiFetch('/api/integrations/release-notes/draft', { method: 'POST', json: { version } });
+// branches (optional): ones picked by hand, [{repository, branch, previousBranch}], one per repository.
+export function draftFromBitbucket(version, branches) {
+  return apiFetch('/api/integrations/release-notes/draft', { method: 'POST', json: { version, ...(branches ? { branches } : {}) } });
+}
+
+// Branches of the selected product's (or client's) repositories with `text` in their name, each with a guess of its
+// version and the previous version's release branch.
+export function findReleaseBranches(text) {
+  return apiFetch(`/api/integrations/release-notes/branches?q=${encodeURIComponent(text)}`);
 }

@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { Link, navigate } from '../lib/router';
+import PasswordInput from '../components/PasswordInput';
 
 function ResetPasswordPage({ search }) {
   const { resetPassword } = useAuth();
@@ -56,9 +57,7 @@ function ResetPasswordPage({ search }) {
         <form className="auth-form" onSubmit={handleSubmit} noValidate>
           <label className="field">
             <span>New password</span>
-            <input
-              className="input"
-              type="password"
+            <PasswordInput
               value={password}
               onChange={(event) => setPassword(event.target.value)}
               autoComplete="new-password"
@@ -70,9 +69,7 @@ function ResetPasswordPage({ search }) {
           </label>
           <label className="field">
             <span>Confirm new password</span>
-            <input
-              className="input"
-              type="password"
+            <PasswordInput
               value={confirm}
               onChange={(event) => setConfirm(event.target.value)}
               autoComplete="new-password"

@@ -2,11 +2,11 @@
 (see models.IntegrationScope)."""
 from django.core.cache import cache
 
-from .models import (BRANCH, FIX_VERSION, JIRA_PROJECT, REMOVED_ISSUE, REPOSITORY, REPOSITORY_HIDDEN, VERSION_START,
-                     IntegrationScope)
+from .models import (BRANCH, CLIENT_KINDS, FIX_VERSION, JIRA_PROJECT, MENU_HIDDEN, REMOVED_ISSUE, REPOSITORY, REPOSITORY_HIDDEN,
+                     VERSION_START, IntegrationScope)
 
 _EXTRAS_KEY = "integrations:scope-extras"
-_EXTRA_KINDS = (JIRA_PROJECT, REPOSITORY, REPOSITORY_HIDDEN)
+_EXTRA_KINDS = (JIRA_PROJECT, REPOSITORY, REPOSITORY_HIDDEN, MENU_HIDDEN)
 
 
 def _extras() -> dict:
@@ -31,6 +31,11 @@ def repository_changes() -> tuple[list[str], list[str]]:
     return extras[REPOSITORY], extras[REPOSITORY_HIDDEN]
 
 
+def hidden_menus() -> list[str]:
+    """The left-menu pages an admin turned off (paths such as "/jira"), sent with every user's /api/auth/me."""
+    return _extras()[MENU_HIDDEN]
+
+
 def forget() -> None:
     cache.delete(_EXTRAS_KEY)
 
@@ -42,7 +47,8 @@ def current() -> dict:
     projects: list[str] = []
     version_starts: dict[str, str] = {}
     entries = []
-    for row in IntegrationScope.objects.exclude(kind=REMOVED_ISSUE):  # those belong to releases, not the screens
+    # Removed issues belong to releases and client rules to clients (client_rules.py), not to the screens.
+    for row in IntegrationScope.objects.exclude(kind__in=(REMOVED_ISSUE, *CLIENT_KINDS)):
         if row.kind == BRANCH:
             branches.setdefault(row.repository, []).append(row.value)
         elif row.kind == FIX_VERSION:

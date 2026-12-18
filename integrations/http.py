@@ -1,4 +1,4 @@
-"""JSON over HTTPS for the Jira and Bitbucket clients (standard library only, no extra dependency).
+"""JSON over HTTPS for the Jira, Bitbucket and GitHub clients (standard library only, no extra dependency).
 
 Errors are raised as IntegrationError subclasses with a message that is safe to show in the UI: it never contains
 the Authorization header or the token.
@@ -56,7 +56,7 @@ def basic_auth(user: str, secret: str) -> str:
 
 
 def _error_text(body: bytes) -> str:
-    """Jira: {"errorMessages": [...], "errors": {...}}; Bitbucket: {"error": {"message": ...}}."""
+    """Jira: {"errorMessages": [...], "errors": {...}}; Bitbucket: {"error": {"message": ...}}; GitHub: {"message": ...}."""
     try:
         data = json.loads(body.decode("utf-8", errors="replace"))
     except ValueError:
@@ -68,6 +68,8 @@ def _error_text(body: bytes) -> str:
         parts += [f"{k}: {v}" for k, v in data["errors"].items()]
     if isinstance(data.get("error"), dict) and data["error"].get("message"):
         parts.append(str(data["error"]["message"]))
+    if isinstance(data.get("message"), str):  # GitHub: {"message": "..."}
+        parts.append(data["message"])
     return "; ".join(str(p) for p in parts)[:400]
 
 

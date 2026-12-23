@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { IntroText, PageIntro } from '../components/PageIntro';
 import BitbucketDraft from '../components/BitbucketDraft';
 import { useAuth } from '../context/AuthContext';
 import { useProduct } from '../context/ProductContext';
@@ -7,6 +8,10 @@ import { Link, navigate } from '../lib/router';
 import AiButton from '../components/AiButton';
 import { writeReleaseSummary } from '../services/aiService';
 import { parseReleaseDocument, publishRelease } from '../services/adminReleaseService';
+
+// Uploading a Word document or CSV file is hidden: set to true to bring back the drop zone, its format guide and the
+// sample files. Release notes are drafted from a release branch.
+export const SHOW_FILE_UPLOAD = false;
 
 const today = () => new Date().toISOString().slice(0, 10);
 const toLines = (text) =>
@@ -113,7 +118,7 @@ function FormatGuide() {
           <h2>Required</h2>
           <ul className="check-list">
             <li>
-              <strong>Version number</strong>, e.g. a title line <code>iCRM Release 11.1</code>
+              <strong>Version number</strong>, e.g. a title line <code>C360 Release 11.1</code>
             </li>
             <li>
               <strong>At least one change</strong>, as a bullet under a heading such as <em>What&apos;s New</em> or{' '}
@@ -145,7 +150,7 @@ function FormatGuide() {
         </div>
         <div>
           <h2>Layout</h2>
-          <pre>{`iCRM Release 11.1
+          <pre>{`C360 Release 11.1
 Status: Coming soon
 Planned release: October 2026
 One-paragraph summary of the release.
@@ -252,7 +257,7 @@ function ImageStrip({ images, onChange, label, addLabel = 'Add screenshot' }) {
 function UploadPage() {
   const { user, checking } = useAuth();
   const { product } = useProduct();
-  const productName = product?.label ?? 'iCRM';
+  const productName = product?.label ?? 'C360';
   const [parsing, setParsing] = useState(false);
   const [error, setError] = useState(null);
   const [draft, setDraft] = useState(null);
@@ -275,8 +280,8 @@ function UploadPage() {
         <div className="notice-card">
           <h1>Admin access required</h1>
           <p>
-            You are signed in as <strong>{user.email ?? user.username}</strong>, but uploading release notes needs
-            membership in the <code>FULLADMIN</code> security group. Ask an administrator to grant it.
+            You are signed in as <strong>{user.email ?? user.username}</strong>, but creating release notes needs
+            the admin role. Ask a super admin to give it to you.
           </p>
           <Link to="/" className="button button-secondary">
             Back to release notes
@@ -363,17 +368,13 @@ function UploadPage() {
 
   return (
     <div className="page upload-page">
-      <section className="page-hero">
-        <h1>Upload release notes</h1>
-        <p className="page-lede">
-          Upload a Word document with what&apos;s new, improvements, bug fixes and screenshots, or a CSV file with just
-          the wording. Review what was found, add or change screenshots, then publish it, as a released version or as
-          one that&apos;s coming soon.
-        </p>
-        <p className="field-hint">
-          Publishing to <strong>{productName}</strong>. Pick another product in the header to publish there.
-        </p>
-      </section>
+      <PageIntro title="Import / Export">
+        <IntroText>
+          Draft a version from its release branch, review what was found, add or change screenshots, then publish it, as a
+          released version or as one that&apos;s coming soon. Publishing to <strong>{productName}</strong>: pick another
+          product or client in the menu to publish there.
+        </IntroText>
+      </PageIntro>
 
       {published && (
         <div className="success-card" role="status">
@@ -382,7 +383,10 @@ function UploadPage() {
               {productName} {published.version}
             </strong>{' '}
             is published
-            {published.status === 'UPCOMING' ? ' as coming soon' : ''} with {published.items.length} changes.
+            {published.status === 'UPCOMING' ? ' as coming soon' : ''} with {published.items.length} changes, all
+            in draft: approve them on Release Notes before you download or email them.
+            {published.items.some((item) => item.sensitive?.length > 0) &&
+              ` ${published.items.filter((item) => item.sensitive?.length > 0).length} may hold sensitive information and stay hidden until you check them there.`}
           </p>
           <Link to={`/#${versionAnchor(published.version)}`} className="button button-primary">
             View release notes
@@ -398,7 +402,7 @@ function UploadPage() {
 
       {!draft && (
         <>
-          <DropZone onFile={handleFile} busy={parsing} />
+          {SHOW_FILE_UPLOAD && <DropZone onFile={handleFile} busy={parsing} />}
           <BitbucketDraft
             onDraft={(parsed) => {
               setError(null);
@@ -406,7 +410,7 @@ function UploadPage() {
               setDraft(toDraft(parsed));
             }}
           />
-          <FormatGuide />
+          {SHOW_FILE_UPLOAD && <FormatGuide />}
         </>
       )}
 
@@ -415,6 +419,9 @@ function UploadPage() {
           <div className="review-header">
             <div>
               <h2>Review {draft.fileName}</h2>
+              <p className="field-hint">
+                Publishing to <strong>{productName}</strong>.
+              </p>
               <p className="review-counts">
                 {draft.items.length} changes
                 {CATEGORY_ORDER.map((key) =>
@@ -523,9 +530,9 @@ function UploadPage() {
 
             {versionTaken && (
               <p className="form-error" role="alert">
-                Version {draft.version} already exists. An upload can only add a new version. To change {draft.version}, use
+                Version {draft.version} already exists. Only a new version can be published here. To change {draft.version}, use
                 Edit / Delete next to its changes on the Release Notes page, or delete the whole version there first and
-                upload it again.
+                draft it again.
               </p>
             )}
 
@@ -627,7 +634,7 @@ function UploadPage() {
                         value={item.description ?? ''}
                         aria-label="Description"
                         placeholder="Add a description (optional)"
-                        maxLength={1000}
+                        maxLength={2000}
                         onChange={(event) => updateItem(item.key, { description: event.target.value })}
                       />
                       <ImageStrip

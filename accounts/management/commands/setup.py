@@ -1,10 +1,12 @@
-"""Make a fresh checkout ready to run: create the database if it doesn't exist, create every table, and add a default
-admin account when there are no users yet. Safe to run any number of times; `runserver` runs it first (manage.py).
+"""Make a fresh checkout ready to run: create the database if it doesn't exist, create every table, and add the two
+default logins when there are no users yet. Safe to run any number of times; `runserver` runs it first (manage.py).
 
     .venv\\Scripts\\python manage.py setup
 
-The default account signs in as DEFAULT_ADMIN_EMAIL (admin@aiintelekt.com) / admin. Signing in with it shows only a
-password change form until a new password is chosen, and Django Admin stays closed to it until then. An older database's
+The default logins are the super admin, DEFAULT_SUPERADMIN_EMAIL (superadmin@aiintelekt.com) / superadmin, who may do
+everything, and the admin, DEFAULT_ADMIN_EMAIL (admin@aiintelekt.com) / admin, who works on the release notes only.
+Signing in with one shows only a password change form until a new password is chosen. A database that has users already
+is left alone: `manage.py default_logins` gives it the two logins. An older database's
 default account "releasemanager" is renamed to "admin" with that email; it keeps its password and history.
 """
 import re
@@ -20,13 +22,30 @@ from releases.services.latest import refresh_latest
 
 DEFAULT_ADMIN_USERNAME = "admin"
 DEFAULT_ADMIN_PASSWORD = "admin"
+DEFAULT_SUPERADMIN_USERNAME = "superadmin"
+DEFAULT_SUPERADMIN_PASSWORD = "superadmin"
 OLD_DEFAULT_ADMIN_USERNAME = "releasemanager"
 UNKNOWN_DATABASE = 1049
 DATABASE_NAME_RE = re.compile(r"^[A-Za-z0-9_]{1,64}$")
 
 
+
+def create_login(command, role: str) -> AppUser:
+    """The default login of the role, which must choose a new password at its first sign-in."""
+    username, password, email = {
+        "superadmin": (DEFAULT_SUPERADMIN_USERNAME, DEFAULT_SUPERADMIN_PASSWORD, settings.DEFAULT_SUPERADMIN_EMAIL),
+        "admin": (DEFAULT_ADMIN_USERNAME, DEFAULT_ADMIN_PASSWORD, settings.DEFAULT_ADMIN_EMAIL),
+    }[role]
+    user = AppUser.objects.create_user(username, password, email=email, role=role)
+    PasswordChangeRequired.objects.create(user=user)
+    command.stdout.write(command.style.WARNING(
+        f"Created the default {role}: {email} / {password}. "
+        "Sign in and choose a new password; nothing else works for this account until you do."))
+    return user
+
+
 class Command(BaseCommand):
-    help = "Create the database, its tables and a default admin (admin@aiintelekt.com / admin) where they are missing."
+    help = "Create the database, its tables and the default logins (superadmin and admin) where they are missing."
     # The system checks connect to the database, which may not exist yet; migrate runs them afterwards.
     requires_system_checks = []
 
@@ -36,7 +55,7 @@ class Command(BaseCommand):
         self.stdout.write("Tables are up to date.")
         refresh_latest()  # Latest = the highest released version number, also for data saved before that rule
         self.rename_old_default_admin()
-        self.create_default_admin()
+        self.create_default_logins()
         self.warn_accounts_without_email()
         if not (settings.BASE_DIR / "frontend" / "dist" / "index.html").exists():
             self.stdout.write(self.style.WARNING(
@@ -80,17 +99,12 @@ class Command(BaseCommand):
             f"Renamed the account {OLD_DEFAULT_ADMIN_USERNAME} to {DEFAULT_ADMIN_USERNAME}: sign in as {old.email} "
             "with its current password."))
 
-    def create_default_admin(self):
+    def create_default_logins(self):
         if AppUser.objects.exists():
             return
-        email = settings.DEFAULT_ADMIN_EMAIL
         with transaction.atomic():
-            user = AppUser.objects.create_user(DEFAULT_ADMIN_USERNAME, DEFAULT_ADMIN_PASSWORD, email=email,
-                                               is_admin=True)
-            PasswordChangeRequired.objects.create(user=user)
-        self.stdout.write(self.style.WARNING(
-            f"Created the default admin: {email} / {DEFAULT_ADMIN_PASSWORD}. "
-            "Sign in and choose a new password; nothing else works for this account until you do."))
+            create_login(self, "superadmin")
+            create_login(self, "admin")
 
     def warn_accounts_without_email(self):
         names = list(AppUser.objects.filter(email__isnull=True).values_list("username", flat=True))

@@ -7,13 +7,13 @@ from django.utils import timezone
 from audit import models as audit
 from audit.service import record
 
-from .models import ADMIN_GROUP_ID, AppUser, AppUserSecurityGroup
+from .models import SUPER_ADMIN_GROUP_ID, AppUser, AppUserSecurityGroup
 
 
-def _other_active_admins(user: AppUser) -> int:
+def _other_super_admins(user: AppUser) -> int:
     now = timezone.now()
     return (
-        AppUserSecurityGroup.objects.filter(group_id=ADMIN_GROUP_ID, from_date__lte=now, user__is_active=True)
+        AppUserSecurityGroup.objects.filter(group_id=SUPER_ADMIN_GROUP_ID, from_date__lte=now, user__is_active=True)
         .exclude(thru_date__lte=now).exclude(user_id=user.pk).values("user_id").distinct().count()
     )
 
@@ -21,7 +21,7 @@ def _other_active_admins(user: AppUser) -> int:
 class AppUserCreationForm(forms.ModelForm):
     password1 = forms.CharField(label="Password", widget=forms.PasswordInput, min_length=8)
     password2 = forms.CharField(label="Password again", widget=forms.PasswordInput)
-    make_admin = forms.BooleanField(label="Admin (FULLADMIN)", required=False)
+    role = forms.ChoiceField(choices=[("user", "User"), ("jira", "Jira viewer"), ("admin", "Admin"), ("superadmin", "Super admin")])
 
     class Meta:
         model = AppUser
@@ -61,8 +61,8 @@ class AppUserChangeForm(forms.ModelForm):
     def clean_is_active(self):
         active = self.cleaned_data["is_active"]
         user = self.instance
-        if not active and user.pk and user.is_admin and _other_active_admins(user) == 0:
-            raise forms.ValidationError("At least one enabled admin must remain.")
+        if not active and user.pk and user.is_super_admin and _other_super_admins(user) == 0:
+            raise forms.ValidationError("At least one enabled super admin must remain.")
         return active
 
 
@@ -70,17 +70,17 @@ class MembershipFormSet(forms.models.BaseInlineFormSet):
     def clean(self):
         super().clean()
         user = self.instance
-        if not user.pk or not user.is_admin or _other_active_admins(user) > 0:
+        if not user.pk or not user.is_super_admin or _other_super_admins(user) > 0:
             return
         now = timezone.now()
         keeps_admin = any(
-            f.cleaned_data and not f.cleaned_data.get("DELETE") and f.cleaned_data.get("group_id") == ADMIN_GROUP_ID
+            f.cleaned_data and not f.cleaned_data.get("DELETE") and f.cleaned_data.get("group_id") == SUPER_ADMIN_GROUP_ID
             and f.cleaned_data.get("from_date") and f.cleaned_data["from_date"] <= now
             and (not f.cleaned_data.get("thru_date") or f.cleaned_data["thru_date"] > now)
             for f in self.forms
         )
         if not keeps_admin:
-            raise forms.ValidationError("At least one enabled admin must remain: keep a current FULLADMIN membership.")
+            raise forms.ValidationError("At least one enabled super admin must remain: keep a current FULLADMIN membership.")
 
 
 class MembershipInline(admin.TabularInline):
@@ -89,7 +89,7 @@ class MembershipInline(admin.TabularInline):
     extra = 0
     fields = ["group_id", "from_date", "thru_date", "current"]
     readonly_fields = ["current"]
-    verbose_name_plural = "Access: FULLADMIN = admin (Django Admin, upload, edit, OFBiz packages); JIRA_VIEWER = Jira issues"
+    verbose_name_plural = "Access: FULLADMIN = super admin (everything); RELEASE_ADMIN = admin (release notes); JIRA_VIEWER = Jira issues"
 
     @admin.display(boolean=True, description="Active now")
     def current(self, obj):
@@ -112,7 +112,7 @@ class AppUserAdmin(UserAdmin):
         ("Profile", {"fields": ["email", "display_name", "is_active"]}),
         ("History", {"fields": ["last_login", "created_at"]}),
     ]
-    add_fieldsets = [(None, {"fields": ["email", "display_name", "password1", "password2", "make_admin"]})]
+    add_fieldsets = [(None, {"fields": ["email", "display_name", "password1", "password2", "role"]})]
     inlines = [MembershipInline]
 
     def get_inlines(self, request, obj):
@@ -129,10 +129,9 @@ class AppUserAdmin(UserAdmin):
     def save_model(self, request, obj, form, change):
         super().save_model(request, obj, form, change)
         if not change:
-            if form.cleaned_data.get("make_admin"):
-                obj.set_group(ADMIN_GROUP_ID, True)
+            obj.set_role(form.cleaned_data["role"])
             record(request, audit.ACCESS_CHANGE, request.user, target=obj.username,
-                   details="admin: created account" + (", granted admin" if form.cleaned_data.get("make_admin") else ""))
+                   details=f"admin: created account, role: {form.cleaned_data['role']}")
         elif form.changed_data:
             record(request, audit.ACCESS_CHANGE, request.user, target=obj.username,
                    details="admin: changed " + ", ".join(form.changed_data))
@@ -148,7 +147,7 @@ class AppUserAdmin(UserAdmin):
         return False
 
 
-# Access is FULLADMIN / JIRA_VIEWER on each user (above); Django's own groups aren't used.
+# Access is FULLADMIN / RELEASE_ADMIN / JIRA_VIEWER on each user (above); Django's own groups aren't used.
 from django.contrib.auth.models import Group  # noqa: E402
 
 admin.site.unregister(Group)

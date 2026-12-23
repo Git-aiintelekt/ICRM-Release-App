@@ -120,6 +120,7 @@ PASSWORD_RESET_TTL_SECONDS = int(env("PASSWORD_RESET_TTL_SECONDS", str(30 * 60))
 APP_BASE_URL = env("APP_BASE_URL", "http://localhost:8000").rstrip("/")
 # The email the default admin account signs in with (manage.py setup creates it when there are no users).
 DEFAULT_ADMIN_EMAIL = env("DEFAULT_ADMIN_EMAIL", "admin@aiintelekt.com").strip().lower()
+DEFAULT_SUPERADMIN_EMAIL = env("DEFAULT_SUPERADMIN_EMAIL", "superadmin@aiintelekt.com").strip().lower()
 
 # ---- API ----
 

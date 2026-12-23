@@ -264,3 +264,67 @@ class HiddenMenuTests(SimpleTestCase):
         with mock.patch("integrations.scope.hidden_menus", return_value=["/jira", "/audit"]), \
                 mock.patch("releases.services.ai_assistant.is_configured", return_value=True):
             self.assertEqual(user_json(user)["hiddenMenus"], ["/jira", "/audit"])
+
+
+class RoleTests(SimpleTestCase):
+    """superadmin may do everything; admin works on the release notes only."""
+    factory = APIRequestFactory()
+
+    def user(self, groups):
+        user = AppUser(id=3, username="a@b.test", email="a@b.test")
+        patcher = mock.patch.object(AppUser, "active_groups", return_value=set(groups))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return user
+
+    def status(self, view, user, method="post", **kwargs):
+        request = getattr(self.factory, method)("/api/x", {}, format="json")
+        force_authenticate(request, user=user)
+        return view(request, **kwargs).status_code
+
+    def test_roles_from_groups(self):
+        for groups, role, admin, superadmin, jira in [
+            (["FULLADMIN", "RELEASE_ADMIN"], "superadmin", True, True, True),
+            (["RELEASE_ADMIN"], "admin", True, False, True),
+            (["JIRA_VIEWER"], "jira", False, False, True),
+            ([], "user", False, False, False),
+        ]:
+            with self.subTest(role=role), mock.patch.object(AppUser, "active_groups", return_value=set(groups)):
+                user = AppUser(id=3)
+                self.assertEqual((user.role, user.is_admin, user.is_super_admin, user.can_view_jira),
+                                 (role, admin, superadmin, jira))
+
+    def test_admin_is_kept_out_of_super_admin_endpoints(self):
+        from audit import api as audit_api
+        from integrations import api as integrations_api
+        from releases import api as releases_api
+        from accounts import api as accounts_api
+        admin = self.user(["RELEASE_ADMIN"])
+        for view, method, kwargs in [
+            (accounts_api.list_users, "get", {}), (accounts_api.update_user, "patch", {"user_id": 1}),
+            (audit_api.audit_log, "get", {}), (audit_api.audit_log_csv, "get", {}),
+            (integrations_api.credentials_settings, "get", {}), (integrations_api.credentials_settings, "put", {}),
+            (integrations_api.credential_reveal, "post", {}),
+            (integrations_api.scope_add, "post", {}), (integrations_api.scope_remove, "delete", {"scope_id": 1}),
+            (integrations_api.product_repository_add, "post", {"product_id": 1}),
+            (integrations_api.product_repository_remove, "delete", {"product_id": 1, "slug": "x"}),
+            (integrations_api.client_rule_list, "post", {"product_id": 1}),
+            (integrations_api.client_rule_remove, "delete", {"product_id": 1, "rule_id": 1}),
+            (releases_api.add_product, "post", {}), (releases_api.remove_product, "delete", {"product_id": 1}),
+            (releases_api.new_public_key, "post", {"product_id": 1}),
+        ]:
+            with self.subTest(view=view.__name__, method=method):
+                self.assertEqual(self.status(view, admin, method, **kwargs), 403)
+
+    def test_only_a_super_admin_deletes_a_version(self):
+        from releases import api as releases_api
+        with mock.patch.object(releases_api, "_get_release"), \
+                mock.patch.object(releases_api, "_delete_release", return_value=releases_api.Response(status=204)) as delete:
+            self.assertEqual(self.status(releases_api.release_detail, self.user(["RELEASE_ADMIN"]), "delete", release_id=1), 403)
+            delete.assert_not_called()
+            self.assertEqual(self.status(releases_api.release_detail, self.user(["FULLADMIN"]), "delete", release_id=1), 204)
+
+    def test_django_admin_is_for_super_admins(self):
+        with mock.patch.object(AppUser, "must_change_password", False):
+            self.assertFalse(self.user(["RELEASE_ADMIN"]).is_staff)
+            self.assertTrue(self.user(["FULLADMIN"]).is_staff)

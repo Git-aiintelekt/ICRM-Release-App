@@ -1,7 +1,8 @@
 import { useRef, useState } from 'react';
-import { ApiState, HeroStats, NotConfigured, serviceHealth } from '../components/IntegrationUI';
+import { IntroText, PageIntro } from '../components/PageIntro';
+import { ApiState, NotConfigured } from '../components/IntegrationUI';
 import { SkeletonCards } from '../components/Spinner';
-import { formatDateTime, formatNumber, useApi } from '../lib/integrationData';
+import { formatDateTime, formatNumber, serviceHealth, useApi } from '../lib/integrationData';
 import { useProduct } from '../context/ProductContext';
 import ClearCacheButton from '../components/ClearCacheButton';
 import { Link } from '../lib/router';
@@ -138,10 +139,23 @@ function ReleaseBreakdown({ row, jiraUrl }) {
   );
 }
 
-function ReleaseTickets({ rows, jiraUrl }) {
+function ReleasePicker({ rows, row, onPick }) {
+  return (
+    <label className="field dashboard-release-picker">
+      <span>Release</span>
+      <select className="input" value={row.version} onChange={(event) => onPick(event.target.value)}>
+        {rows.map((r) => (
+          <option key={r.version} value={r.version}>
+            {r.version} ({branchNames(r)})
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
+
+function ReleaseTickets({ row, jiraUrl }) {
   const { product } = useProduct();
-  const [version, setVersion] = useState(rows[0]?.version ?? '');
-  const row = rows.find((r) => r.version === version) ?? rows[0];
 
   if (!row) {
     return (
@@ -156,16 +170,6 @@ function ReleaseTickets({ rows, jiraUrl }) {
   }
   return (
     <>
-      <label className="field dashboard-release-picker">
-        <span>Release</span>
-        <select className="input" value={row.version} onChange={(event) => setVersion(event.target.value)}>
-          {rows.map((r) => (
-            <option key={r.version} value={r.version}>
-              {r.version} ({branchNames(r)})
-            </option>
-          ))}
-        </select>
-      </label>
       <TicketCards issues={row.issues} bugs={row.bugs} />
       <p className="dash-scope-note">
         <strong>What these count:</strong> the Jira tickets named in commits on {branchNames(row)} (the {row.version}{' '}
@@ -223,7 +227,7 @@ function ReleaseBranchTable({ rows }) {
   );
 }
 
-// Beside the title: how many releases are published, the newest one's open work, and how many integrations are connected.
+// How many releases are published, the newest one's open work, and how many integrations are connected.
 function dashboardStats(data) {
   const rows = data.releaseBranches?.data ?? [];
   const latest = rows[0];
@@ -264,37 +268,35 @@ function DashboardPage() {
     fresh.current = true;
     dashboard.reload();
   };
+  const [version, setVersion] = useState(null); // null: the newest release
+  const releases = dashboard.data?.releaseBranches?.data ?? [];
+  const row = releases.find((r) => r.version === version) ?? releases[0];
 
   return (
     <div className="page dashboard-page">
-      <section className="page-hero page-hero-split">
-        <div className="hero-text">
-          <h1>Dashboard</h1>
-          <p className="page-lede">Live Jira ticket counts of the published release branches.</p>
-        </div>
-        {dashboard.data && <HeroStats items={dashboardStats(dashboard.data)} />}
-      </section>
-
+      <PageIntro title="Dashboard">
+        <IntroText stats={dashboard.data && dashboardStats(dashboard.data)}>
+          Live Jira ticket counts of the published release branches.
+          {dashboard.data?.updatedAt && ` Updated ${formatDateTime(dashboard.data.updatedAt)}.`}
+        </IntroText>
+      </PageIntro>
       <ApiState state={dashboard} loadingView={<DashboardSkeleton />}>
         {(data) => (
           <>
             <section className="dashboard-section">
-              <div className="section-head">
-                <h2>Jira tickets</h2>
-                <div className="section-head-actions">
-                  {data.updatedAt && <span className="cell-sub">Updated {formatDateTime(data.updatedAt)}</span>}
-                  <ClearCacheButton onCleared={reload} busy={dashboard.loading} />
-                </div>
+              <div className="dashboard-toolbar">
+                {row && <ReleasePicker rows={releases} row={row} onPick={setVersion} />}
+                <ClearCacheButton onCleared={reload} busy={dashboard.loading} />
               </div>
               <Section section={data.releaseBranches} service="jira">
-                {(rows) => <ReleaseTickets rows={rows} jiraUrl={data.status?.jira?.baseUrl} />}
+                {() => <ReleaseTickets row={row} jiraUrl={data.status?.jira?.baseUrl} />}
               </Section>
             </section>
 
-            {data.releaseBranches?.data?.length > 1 && (
+            {releases.length > 1 && (
               <section className="dashboard-section">
                 <h2>Published release branches</h2>
-                <ReleaseBranchTable rows={data.releaseBranches.data} />
+                <ReleaseBranchTable rows={releases} />
               </section>
             )}
           </>

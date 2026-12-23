@@ -5,15 +5,16 @@ import { useApi } from '../lib/integrationData';
 import { NAV_ITEMS } from '../lib/navigation';
 import { addScope, getIntegrationStatus, removeScope } from '../services/integrationsService';
 
-const WHO = { canViewJira: 'Admins and Jira viewers', isAdmin: 'Admins' };
+const WHO = { canViewJira: 'Admins and Jira viewers', isAdmin: 'Admins', isSuperAdmin: 'Super admins' };
 // Not a page: the robot assistant on every page (the server's integrations.models.ROBOT_MENU).
-const ROBOT = { to: 'robot', label: 'Robot assistant', note: 'Walks along the bottom of every page', show: () => true, canHide: true };
+const ROBOT = { to: 'robot', label: 'Robot assistant', note: 'In the bottom left corner of every page', show: () => true, canHide: true };
 const ROWS = [...NAV_ITEMS, ROBOT];
 
-// Who sees a page while it's on (the same rule the sidebar uses).
+// Who sees a page while it's on (the same rule the top menu uses).
 function audience(item) {
   if (item.show({ isAdmin: false, canViewJira: false })) return 'Everyone';
-  return item.show({ isAdmin: false, canViewJira: true }) ? WHO.canViewJira : WHO.isAdmin;
+  if (item.show({ canViewJira: true })) return WHO.canViewJira;
+  return item.show({ canViewJira: true, isAdmin: true }) ? WHO.isAdmin : WHO.isSuperAdmin;
 }
 
 // Settings → Menu: turn left-menu pages off (or back on) for everyone. Stored on the server (MENU_HIDDEN scope rows,
@@ -49,7 +50,7 @@ function MenuTab() {
         return (
           <>
             <p className="settings-hint">
-              Turn off the pages you don&apos;t need. A page that is off disappears from everyone&apos;s left menu and can&apos;t
+              Turn off the pages you don&apos;t need. A page that is off disappears from everyone&apos;s menu and can&apos;t
               be opened by its address either. Release Notes and Settings always stay on. The robot assistant can be turned off
               here too.
             </p>

@@ -1,6 +1,8 @@
-// The left sidebar. `show` uses the same rules as the server: FULLADMIN (isAdmin) and JIRA_VIEWER (canViewJira).
+// The floating top menu. `show` uses the same rules as the server: super admin (isSuperAdmin), admin or super admin (isAdmin)
+// and everyone with a role (canViewJira).
 const canViewJira = (user) => Boolean(user?.canViewJira);
 const isAdmin = (user) => Boolean(user?.isAdmin);
+const isSuperAdmin = (user) => Boolean(user?.isSuperAdmin);
 
 // The public release notes: read-only, the same for everyone, signed in or not (README: "Public release notes").
 export const PUBLIC_RELEASE_NOTES_PATH = '/public/release-notes';
@@ -20,9 +22,9 @@ export const NAV_ITEMS = [
   { to: '/jira', label: 'Jira Tickets', icon: 'jira', show: canViewJira, canHide: true },
   { to: '/bitbucket', label: 'Repositories', icon: 'repo', show: canViewJira, canHide: true },
   { to: '/commits', label: 'Commits & Pull Requests', icon: 'commit', show: canViewJira, canHide: true },
-  { to: '/audit', label: 'Audit Logs', icon: 'audit', show: isAdmin, canHide: true },
+  { to: '/audit', label: 'Audit Logs', icon: 'audit', show: isSuperAdmin, canHide: true },
   { to: '/upload', label: 'Import / Export', icon: 'import', show: isAdmin, canHide: true },
-  { to: '/settings', label: 'Settings / Integrations', icon: 'settings', show: isAdmin },
+  { to: '/settings', label: 'Settings / Integrations', icon: 'settings', show: isSuperAdmin },
 ];
 
 // Whether an admin turned off the page at this path (or the page it belongs to).
@@ -36,7 +38,7 @@ export const visibleNavItems = (user) => NAV_ITEMS.filter((item) => item.show(us
 export const startPage = (user) => (user?.isAdmin && !isTurnedOff(user, '/dashboard') ? '/dashboard' : '/');
 
 // Django pages (full page loads, not React routes), for admins.
-// Hidden for now: set SHOW_ADMIN_LINKS to true to bring back the sidebar's "Administration" section.
+// Hidden for now: set SHOW_ADMIN_LINKS to true to add these to the menu.
 // The server must also have ENABLE_DJANGO_ADMIN=true, or /admin/ is a 404.
 export const SHOW_ADMIN_LINKS = false;
 export const ADMIN_LINKS = [

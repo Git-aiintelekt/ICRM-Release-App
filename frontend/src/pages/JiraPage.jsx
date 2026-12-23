@@ -1,14 +1,14 @@
 import { useEffect, useState } from 'react';
-import { useAuth } from '../context/AuthContext';
-import { formatDateTime, formatNumber, useApi } from '../lib/integrationData';
-import { HeroStats, serviceHealth } from '../components/IntegrationUI';
+import { formatDateTime, formatNumber, serviceHealth, useApi } from '../lib/integrationData';
+import { IntroText, PageIntro } from '../components/PageIntro';
 import JiraIssueDetails from '../components/JiraIssueDetails';
 import { Spinner } from '../components/Spinner';
 import JiraIssueList from '../components/JiraIssueList';
 import LiveJiraTickets from '../components/LiveJiraTickets';
+import { useAuth } from '../context/AuthContext';
+import { Link } from '../lib/router';
 import { getJiraIssueDetail, getJiraIssues } from '../services/jiraService';
 import { getIntegrationStatus } from '../services/integrationsService';
-import { Link } from '../lib/router';
 
 // The imported 10.9 Jira list with seed and table data (unchanged from before the live integration).
 function ImportedJiraIssues() {
@@ -62,23 +62,42 @@ function ImportedJiraIssues() {
 
 // The imported list is hidden; set to true to bring its tab back.
 const SHOW_IMPORTED = false;
-// Beside the title: the Jira projects shown here and whether Jira answers.
-function jiraStats(jira) {
-  const keys = jira.projectKeys ?? [];
-  return [
-    { label: 'Projects', value: formatNumber(keys.length), sub: keys.join(', ') || 'none added' },
-    { label: 'Jira', value: serviceHealth(jira).state, text: true, sub: `Synced ${formatDateTime(jira.lastSuccessAt)}`, wide: true },
-  ];
-}
 
 const TABS = [
   { id: 'live', label: 'Live tickets' },
   ...(SHOW_IMPORTED ? [{ id: 'imported', label: 'Imported release data' }] : []),
 ];
 
-function JiraPage({ search = '' }) {
-  const status = useApi(() => getIntegrationStatus(), []);
+// Asked for only while the page's top section is open.
+function JiraIntro() {
   const { user } = useAuth();
+  const status = useApi(() => getIntegrationStatus(), []);
+  const jira = status.data?.jira;
+  const keys = jira?.projectKeys ?? [];
+  return (
+    <IntroText
+      stats={
+        jira && [
+          { label: 'Projects', value: formatNumber(keys.length), sub: keys.join(', ') || 'none added' },
+          { label: 'Jira', value: serviceHealth(jira).state, text: true, sub: `Synced ${formatDateTime(jira.lastSuccessAt)}`, wide: true },
+        ]
+      }
+    >
+      Live tickets from Jira (projects {keys.join(', ') || '…'})
+      {SHOW_IMPORTED ? ', and the imported Jira list with its seed and table data.' : '.'}
+      {user?.isSuperAdmin && (
+        <>
+          {' '}
+          <Link to="/settings#integrations">Add or remove Jira projects</Link>
+        </>
+      )}
+    </IntroText>
+  );
+}
+
+function JiraPage({ search = '' }) {
+  // Only the choice between the two tabs needs it.
+  const status = useApi(() => (SHOW_IMPORTED ? getIntegrationStatus() : Promise.resolve(null)), []);
   // #imported, or filters in the URL (links from the Dashboard), pick the tab; otherwise it follows the status.
   const [chosen, setChosen] = useState(() => {
     if (!SHOW_IMPORTED) return 'live';
@@ -94,24 +113,10 @@ function JiraPage({ search = '' }) {
   };
 
   return (
-    <div className="page">
-      <section className="page-hero page-hero-split">
-        <div className="hero-text">
-          <h1>Jira tickets</h1>
-          <p className="page-lede">
-            Live tickets from Jira (projects {status.data?.jira.projectKeys?.join(', ') || '…'})
-            {SHOW_IMPORTED ? ', and the imported Jira list with its seed and table data.' : '.'}
-            {user?.isAdmin && (
-              <>
-                {' '}
-                <Link to="/settings#integrations">Add or remove Jira projects</Link>
-              </>
-            )}
-          </p>
-        </div>
-        {status.data && <HeroStats items={jiraStats(status.data.jira)} />}
-      </section>
-
+    <div className="page jira-page">
+      <PageIntro title="Jira tickets">
+        <JiraIntro />
+      </PageIntro>
       {TABS.length > 1 && (
         <div className="tabs" role="tablist" aria-label="Jira sections">
           {TABS.map((item) => (

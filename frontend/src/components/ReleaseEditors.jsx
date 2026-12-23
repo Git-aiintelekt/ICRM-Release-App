@@ -36,7 +36,7 @@ function useSaver(onSaved) {
   return { busy, error, run };
 }
 
-export function ReleaseDetailsEditor({ release, onSaved, onDeleted, onClose }) {
+export function ReleaseDetailsEditor({ release, canDelete, onSaved, onDeleted, onClose }) {
   const [form, setForm] = useState({
     status: release.status,
     plannedLabel: release.plannedLabel ?? '',
@@ -136,9 +136,11 @@ export function ReleaseDetailsEditor({ release, onSaved, onDeleted, onClose }) {
         </p>
       )}
       <div className="edit-actions">
-        <button type="button" className="button button-danger-ghost" onClick={remove} disabled={busy}>
+        {canDelete && (
+          <button type="button" className="button button-danger-ghost" onClick={remove} disabled={busy}>
           Delete version
         </button>
+        )}
         <span className="edit-actions-spacer" />
         <button type="button" className="button button-ghost" onClick={onClose} disabled={busy}>
           Cancel
@@ -297,10 +299,10 @@ export function ItemEditor({ releaseId, item, onSaved, onClose }) {
         <span>Description</span>
         <textarea
           className="input"
-          rows={3}
+          rows={10}
           value={form.description}
           onChange={set('description')}
-          maxLength={1000}
+          maxLength={2000}
           placeholder="What changed, where, and why it matters (2–3 sentences)"
         />
       </label>
@@ -823,10 +825,11 @@ function MessageBook({ templates, current, onUse, onSaved, onClose }) {
   );
 }
 
-// Admins: email this release's notes as an attached HTML file, or download that file. To and Cc offer the selected
+// Admins: email this release's approved changes as an attached Word document, or download it. To and Cc offer the selected
 // product's or client's saved addresses (the + opens its address book); saved messages (shared by every product)
 // fill the message.
-export function ReleaseEmailPanel({ release, onClose }) {
+// The form of the Email / download page (EmailPage.jsx).
+export function ReleaseEmailForm({ release }) {
   const { product } = useProduct();
   const [to, setTo] = useState([]);
   const [cc, setCc] = useState([]);
@@ -839,6 +842,8 @@ export function ReleaseEmailPanel({ release, onClose }) {
   const [error, setError] = useState(null);
   const [result, setResult] = useState(null);
   const who = product?.label ?? 'this product';
+  const approved = release.items.filter((item) => item.approved).length;
+  const drafts = release.items.length - approved;
 
   useEffect(() => {
     let live = true;
@@ -901,16 +906,26 @@ export function ReleaseEmailPanel({ release, onClose }) {
   };
 
   return (
-    <form className="edit-panel email-form" onSubmit={send}>
+    <form className="sensitive-card email-form" onSubmit={send}>
       <p className="field-hint">
-        The notes for version {release.version} of {who} are attached as an HTML file, with a plain-text copy in the
-        email and a link to this page for screenshots. The saved To / Cc addresses are {who}&apos;s only.
+        The {approved} approved {approved === 1 ? 'change' : 'changes'} of version {release.version} of {who} are attached
+        as a Word document without links. The email says what you type in Message; a line naming
+        the attached document is added below it when it is sent.
+        {drafts > 0 && ` ${drafts} still in draft ${drafts === 1 ? 'is' : 'are'} left out.`} The saved To / Cc addresses are{' '}
+        {who}&apos;s only.
       </p>
-      <AddressPicker id="email-to" label="To" saved={saved.to} value={to} onChange={setTo} onAddSaved={() => setBook('to')} required disabled={busy} />
-      <AddressPicker id="email-cc" label="Cc (optional)" saved={saved.cc} value={cc} onChange={setCc} onAddSaved={() => setBook('cc')} disabled={busy} />
-      <div className="field">
+      {approved === 0 && (
+        <p className="form-error" role="status">
+          Nothing is approved yet. Approve changes on Release Notes, one by one or with Approve all, then reload this page.
+        </p>
+      )}
+      <div className="email-addresses">
+        <AddressPicker id="email-to" label="To" saved={saved.to} value={to} onChange={setTo} onAddSaved={() => setBook('to')} required disabled={busy} />
+        <AddressPicker id="email-cc" label="Cc (optional)" saved={saved.cc} value={cc} onChange={setCc} onAddSaved={() => setBook('cc')} disabled={busy} />
+      </div>
+      <div className="field email-message-field">
         <div className="address-label">
-          <label htmlFor="email-message">Message (optional, shown above the notes)</label>
+          <label htmlFor="email-message">Message (optional)</label>
           <button type="button" className="address-add" onClick={() => setMessages(true)} disabled={busy} title="Saved messages: use, add or edit" aria-label="Saved messages">
             +
           </button>
@@ -921,7 +936,7 @@ export function ReleaseEmailPanel({ release, onClose }) {
             disabled={busy}
           />
         </div>
-        <textarea id="email-message" className="input" rows={4} value={message} onChange={(event) => setMessage(event.target.value)} maxLength={2000} />
+        <textarea id="email-message" className="input" rows={6} value={message} onChange={(event) => setMessage(event.target.value)} maxLength={2000} />
       </div>
       <div className="field email-files">
         <div className="address-label">
@@ -968,15 +983,12 @@ export function ReleaseEmailPanel({ release, onClose }) {
           {[result.attachment, ...(result.files ?? [])].join(', ')} attached.
         </p>
       )}
-      <div className="edit-actions">
-        <button type="button" className="button button-secondary" onClick={() => run(() => edit.downloadReleaseNotes(release.id))} disabled={busy}>
-          Download attachment
+      <div className="edit-actions email-actions">
+        <button type="button" className="button button-secondary" onClick={() => run(() => edit.downloadReleaseNotes(release.id))} disabled={busy || !approved}>
+          Download Word document
         </button>
         <span className="edit-actions-spacer" />
-        <button type="button" className="button button-ghost" onClick={onClose} disabled={busy}>
-          Close
-        </button>
-        <button type="submit" className="button button-primary" disabled={busy}>
+        <button type="submit" className="button button-primary" disabled={busy || !approved}>
           {busy ? 'Working…' : `Send email${to.length ? ` to ${new Set([...to, ...cc]).size}` : ''}`}
         </button>
       </div>

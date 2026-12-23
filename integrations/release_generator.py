@@ -15,7 +15,7 @@ from datetime import date
 
 from django.conf import settings
 
-from releases.models import Category, Product, ReleaseVersion
+from releases.models import Category, Product, ReleaseItem, ReleaseVersion
 from releases.services.release_categorizer import categorize
 
 from . import bitbucket_client, cache, client_rules, repos
@@ -31,7 +31,7 @@ RELEASE_PREFIX = "release/"
 BRANCH_RE = re.compile(r"^(?P<prefix>release/)?icrm_release_(?P<version>\d+(?:_\d+)*)_(?P<date>\d{8}|\d{6})$")
 # The release tables are MySQL utf8 (3 bytes): characters outside it, such as emoji, can't be stored.
 OUTSIDE_UTF8MB3 = re.compile("[\U00010000-\U0010FFFF]")
-TITLE_MAX, DESCRIPTION_MAX = 500, 1000
+TITLE_MAX, DESCRIPTION_MAX = 500, ReleaseItem.DESCRIPTION_MAX
 
 NEW_FEATURE_TYPES = {"story", "new feature", "feature", "epic"}
 BUG_TYPES = {"bug", "defect"}
@@ -260,7 +260,7 @@ def commit_change(message: str) -> dict | None:
     title = subject[0].upper() + subject[1:]
     body = "\n".join(line for line in lines[1:] if not TRAILER_RE.match(line.strip())).strip()
     return {"category": category or categorize(title), "title": title[:TITLE_MAX],
-            "description": body[:DESCRIPTION_MAX] or None, "jiraId": None, "images": []}
+            "description": clip_description(body) or None, "jiraId": None, "images": []}
 
 
 def commit_changes(client: repos.Client, repositories: list[dict]) -> list[dict]:
@@ -304,13 +304,19 @@ def adf_text(node) -> str:
     return inner
 
 
+def clip_description(text: str) -> str:
+    """At most DESCRIPTION_MAX characters, cut after a word, with "…"."""
+    if len(text) <= DESCRIPTION_MAX:
+        return text
+    cut = text[:DESCRIPTION_MAX - 1]
+    return (re.match(r"(?s).*\s", cut) or [cut])[0].rstrip() + "…"
+
+
 def _description(raw, summary: str) -> str | None:
     text = re.sub(r"\n{2,}", "\n", OUTSIDE_UTF8MB3.sub("", adf_text(raw))).strip()
     if not text or text.strip().lower() == (summary or "").strip().lower():
         return None
-    if len(text) > DESCRIPTION_MAX:
-        text = text[:DESCRIPTION_MAX - 1].rsplit(" ", 1)[0] + "…"
-    return text
+    return clip_description(text)
 
 
 def category_for(issue_type: str, labels, summary: str) -> str:

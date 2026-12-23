@@ -152,7 +152,7 @@ function Robot() {
   );
 }
 
-// The assistant: a robot walks along the bottom of every signed-in page; click it (or Ask in the header) to chat.
+// The assistant: a robot stands in the bottom left corner of every signed-in page; click it (or Ask in the header) to chat.
 // Answers come from this app's own data about the selected product or client (releases/services/app_assistant.py),
 // with no AI service. When Claude is set up (user.aiEnabled), questions it doesn't recognise go to Claude.
 function AssistantChat() {
@@ -270,9 +270,7 @@ function AssistantChat() {
             open ? "Close the Release assistant" : "Open the Release assistant"
           }
         >
-          <span className="robot-walker">
-            <Robot />
-          </span>
+          <Robot />
           {!open && <span className="robot-bubble">Ask me about {who}!</span>}
         </button>
       )}
@@ -303,8 +301,8 @@ function AssistantChat() {
               onClick={toggleRobot}
               title={
                 robotHidden
-                  ? "Bring the walking robot back"
-                  : "Put the walking robot away (Ask in the header still opens this chat)"
+                  ? "Bring the robot back"
+                  : "Put the robot away (Ask in the menu still opens this chat)"
               }
             >
               {robotHidden ? "Show robot" : "Hide robot"}

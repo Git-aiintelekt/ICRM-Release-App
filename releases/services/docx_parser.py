@@ -38,6 +38,7 @@ from datetime import date, datetime
 from io import BytesIO
 from xml.etree import ElementTree
 
+from ..models import ReleaseItem
 from . import image_store
 from .release_categorizer import categorize
 
@@ -324,7 +325,7 @@ def _table_items(rows: list[list[str]], current: str | None) -> list[dict] | Non
         items.append({
             "category": category or current or categorize(f"{title} {description}"),
             "title": title[:500],
-            "description": description[:1000] or None,
+            "description": description[:ReleaseItem.DESCRIPTION_MAX] or None,
             "jiraId": jira.group(1) if jira else None,
             "images": [],
         })
@@ -468,7 +469,7 @@ def parse_docx(data: bytes) -> ParsedDoc:
         # Nested bullets add detail to the change above them.
         if p.list_level and p.list_level > 0 and doc.items:
             last = doc.items[-1]
-            last["description"] = (f"{last['description']} {p.text}" if last["description"] else p.text)[:1000]
+            last["description"] = (f"{last['description']} {p.text}" if last["description"] else p.text)[:ReleaseItem.DESCRIPTION_MAX]
             continue
 
         if not seen_section and p.list_level is None and not doc.summary and not JIRA_RE.search(p.text[:15]):
@@ -481,7 +482,7 @@ def parse_docx(data: bytes) -> ParsedDoc:
         doc.items.append({
             "category": label_category or current or categorize(f"{title} {description or ''}"),
             "title": title[:500],
-            "description": description[:1000] if description else None,
+            "description": description[:ReleaseItem.DESCRIPTION_MAX] if description else None,
             "jiraId": jira_id,
             "images": [],
         })

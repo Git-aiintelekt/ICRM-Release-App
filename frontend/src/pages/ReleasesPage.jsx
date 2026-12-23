@@ -1,13 +1,19 @@
 import { useEffect, useMemo, useState } from 'react';
+import HeaderActions from '../components/HeaderActions';
+import Icon from '../components/MenuIcon';
+import { IntroText, PageIntro } from '../components/PageIntro';
 import ReleaseEntry from '../components/ReleaseEntry';
+import SensitiveReview from '../components/SensitiveReview';
 import { Spinner } from '../components/Spinner';
 import { useAuth } from '../context/AuthContext';
 import { useProduct } from '../context/ProductContext';
 import { publicKeyOf, publicLink } from '../lib/navigation';
+import { onReleaseChange } from '../lib/releaseChanges';
 import { CATEGORIES, CATEGORY_ORDER, formatReleaseDate, versionAnchor } from '../lib/releaseFormat';
+import { usePanel } from '../lib/usePanel';
 import { Link, useLocation } from '../lib/router';
 import { getAuthOptions } from '../services/authService';
-import { getPublicProduct, getPublicReleases, getReleases } from '../services/releaseService';
+import { getPublicProduct, getPublicReleases, getReleases, getReleasesToCheck } from '../services/releaseService';
 
 // Release manager only, while the public page is switched on: copies its link (or one version's) to share.
 function CopyPublicLinkButton() {
@@ -38,10 +44,12 @@ function CopyPublicLinkButton() {
   return (
     <button
       type="button"
-      className="button button-secondary hero-action"
+      className="button button-secondary hero-action copy-link-button"
       onClick={copy}
-      title="Anyone with this link can read the release notes without signing in (no Jira numbers)"
+      aria-label={copied ? 'Link copied' : 'Copy public link'}
+      title="Copy public link: anyone with this link can read the release notes without signing in (no Jira numbers)"
     >
+      <Icon name={copied ? 'check' : 'link'} />
       {copied ? 'Link copied' : 'Copy public link'}
     </button>
   );
@@ -50,26 +58,40 @@ function CopyPublicLinkButton() {
 // Colour of each kind of change in the summary bars (the same as its label on the list).
 const CATEGORY_TONE = { NEW_FEATURE: 'new', IMPROVEMENT: 'improved', BUG_FIX: 'fixed', SECURITY: 'security' };
 
-// Beside the page title: how many versions there are, and the latest version.
-function HeroStats({ releases }) {
-  const latest = releases.find((r) => r.isLatest);
+function PanelToggle({ panel, open, onToggle, children }) {
   return (
-    <dl className="hero-stats">
-      <div className="hero-stat">
-        <dt>Versions</dt>
-        <dd>{releases.length}</dd>
-      </div>
-      {latest && (
-        <div className="hero-stat hero-stat-wide">
-          <dt>Latest</dt>
-          <dd>
-            <a href={`#${versionAnchor(latest.version)}`}>{latest.version}</a>
-            <span className="hero-stat-sub">{formatReleaseDate(latest.releaseDate)}</span>
-          </dd>
-        </div>
-      )}
-    </dl>
+    <button
+      type="button"
+      className={`chip panel-toggle panel-toggle-${panel}`}
+      aria-expanded={open}
+      aria-controls={open ? `releases-${panel}` : undefined}
+      title={open ? 'Click to close' : 'Click to open'}
+      onClick={onToggle}
+    >
+      <span className="panel-toggle-arrow" aria-hidden="true">
+        ▸
+      </span>
+      {children}
+    </button>
   );
+}
+
+// How many versions there are, and the latest version.
+function releaseStats(releases) {
+  const latest = releases.find((r) => r.isLatest);
+  return [
+    { label: 'Versions', value: releases.length },
+    ...(latest
+      ? [
+          {
+            label: 'Latest',
+            value: <a href={`#${versionAnchor(latest.version)}`}>{latest.version}</a>,
+            sub: formatReleaseDate(latest.releaseDate),
+            wide: true,
+          },
+        ]
+      : []),
+  ];
 }
 
 // A thin bar of one version's changes by kind, in the same colours as the labels.
@@ -132,7 +154,7 @@ function JiraProjects({ release }) {
   );
 }
 
-// Right-hand panel on wide screens: the version being read, its changes by kind (click one to filter), and a way back up.
+// Right-hand panel (1101px and wider), when opened: the version being read, its changes by kind (click one to filter), and a way back up.
 function GlanceRail({ release, category, onCategory }) {
   if (!release) {
     return null;
@@ -140,7 +162,7 @@ function GlanceRail({ release, category, onCategory }) {
   const counts = CATEGORY_ORDER.map((key) => [key, release.items.filter((item) => item.category === key).length]);
   const most = Math.max(1, ...counts.map(([, count]) => count));
   return (
-    <aside className="releases-rail" aria-label="This version at a glance">
+    <aside className="releases-rail" id="releases-glance" aria-label="This version at a glance">
       <div className="rail-card">
         <p className="sidebar-title">At a glance</p>
         <p className="rail-version">Version {release.version}</p>
@@ -195,9 +217,15 @@ function ReleasesPage({ publicView = false }) {
   // The public page: the product or client its link's key names (no product picker there).
   const publicKey = publicView ? publicKeyOf(window.location.pathname) : null;
   const [publicLabel, setPublicLabel] = useState(null);
-  const productName = (publicView ? publicLabel : product?.label) ?? 'iCRM';
+  const productName = (publicView ? publicLabel : product?.label) ?? 'C360';
   const user = publicView ? null : signedInUser;
-  const [releases, setReleases] = useState([]);
+  const isAdmin = Boolean(user?.isAdmin);
+  // Admins also get the changes hidden for sensitive information: only the "Sensitive info" button shows those.
+  const [allReleases, setReleases] = useState([]);
+  const releases = useMemo(
+    () => allReleases.map((release) => ({ ...release, items: release.items.filter((item) => !item.sensitive?.length) })),
+    [allReleases]
+  );
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [query, setQuery] = useState(() => (publicView ? '' : new URLSearchParams(window.location.search).get('q') ?? ''));
@@ -210,6 +238,15 @@ function ReleasesPage({ publicView = false }) {
     if (!publicView && q !== null) setQuery(q);
   }
   const [category, setCategory] = useState('ALL');
+  // The side panels: closed until opened, so the release notes get the width. The public page starts with both open.
+  const panelKey = `releases-${publicView ? 'public-' : ''}`;
+  const [versionsOpen, toggleVersions] = usePanel(`${panelKey}versions-open`, publicView);
+  const [glanceOpen, toggleGlance] = usePanel(`${panelKey}glance-open`, publicView);
+  // The top section with the search and filters. Closing it closes the side panels it opens too.
+  const intro = usePanel('page-intro-Release notes-open');
+  const toolsShown = publicView || intro[0];
+  const showVersions = toolsShown && versionsOpen;
+  const showGlance = toolsShown && glanceOpen;
   const [activeAnchor, setActiveAnchor] = useState(null);
 
   useEffect(() => {
@@ -218,7 +255,7 @@ function ReleasesPage({ publicView = false }) {
         .then((p) => setPublicLabel(p.label))
         .catch(() => null);
     }
-    (publicView ? getPublicReleases(publicKey) : getReleases())
+    (publicView ? getPublicReleases(publicKey) : isAdmin ? getReleasesToCheck() : getReleases())
       .then(setReleases)
       .catch((err) =>
         setError(
@@ -228,11 +265,17 @@ function ReleasesPage({ publicView = false }) {
         )
       )
       .finally(() => setLoading(false));
-  }, [publicView, publicKey]);
+  }, [publicView, publicKey, isAdmin]);
 
   // Which version is Latest is decided on the server (the highest released number); reload when an edit moves it.
   const reload = () =>
-    (publicView ? getPublicReleases(publicKey) : getReleases()).then(setReleases).catch(() => null);
+    (publicView ? getPublicReleases(publicKey) : isAdmin ? getReleasesToCheck() : getReleases()).then(setReleases).catch(() => null);
+
+  // Admins: a change checked in the "Sensitive info" tab shows here without a reload.
+  useEffect(
+    () => (isAdmin ? onReleaseChange(() => getReleasesToCheck().then(setReleases).catch(() => null)) : undefined),
+    [isAdmin]
+  );
 
   // Honour deep links like /#icrm-v109 once the content exists.
   useEffect(() => {
@@ -241,6 +284,7 @@ function ReleasesPage({ publicView = false }) {
     }
   }, [releases]);
 
+  const hasReleases = !loading && !error && releases.length > 0;
   const filtering = query.trim() !== '' || category !== 'ALL';
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -284,95 +328,144 @@ function ReleasesPage({ publicView = false }) {
     return counts;
   }, [releases]);
 
+  const tools = hasReleases && (
+    <div className="releases-toolbar">
+      <PanelToggle panel="versions" open={showVersions} onToggle={toggleVersions}>
+        Versions <span className="chip-count">{releases.length}</span>
+      </PanelToggle>
+      <PanelToggle panel="glance" open={showGlance} onToggle={toggleGlance}>
+        At a glance
+      </PanelToggle>
+      <input
+        type="search"
+        className="input search-input"
+        autoComplete="off"
+        placeholder={publicView ? 'Search changes…' : 'Search changes or Jira ID…'}
+        aria-label="Search release notes"
+        value={query}
+        onChange={(event) => setQuery(event.target.value)}
+      />
+      <div className="filter-chips" role="group" aria-label="Filter by type">
+        {['ALL', ...CATEGORY_ORDER].map((key) => (
+          <button
+            key={key}
+            type="button"
+            className={category === key ? 'chip chip-active' : 'chip'}
+            aria-pressed={category === key}
+            onClick={() => setCategory(key)}
+          >
+            {key === 'ALL' ? 'All' : CATEGORIES[key].label}
+            <span className="chip-count">{totals[key] ?? 0}</span>
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+  // Said beside the page's name, so changes a filter leaves out are not missed while the section is closed.
+  const filter = [category !== 'ALL' && CATEGORIES[category].label, query.trim() && `“${query.trim()}”`].filter(Boolean).join(', ');
+
   return (
     <div className="page releases-page">
-      <section className="page-hero page-hero-split">
-        <div className="hero-text">
+      {publicView ? (
+        <section className="page-hero">
           <h1>Release notes</h1>
-          <p className="page-lede">
-            {publicView
-              ? `New features, improvements and bug fixes shipped in every ${productName} release.`
-              : `New features, improvements and bug fixes shipped in every ${productName} release, linked to their Jira tickets.`}
-          </p>
-          {user?.isAdmin && (
-            <div className="hero-actions">
-              <Link to="/upload" className="button button-primary hero-action">
-                Upload release notes
-              </Link>
-              <CopyPublicLinkButton />
-            </div>
-          )}
-        </div>
-        {releases.length > 0 && <HeroStats releases={releases} />}
-      </section>
+          <IntroText stats={releases.length > 0 && releaseStats(releases)}>
+            New features, improvements and bug fixes shipped in every {productName} release.
+          </IntroText>
+        </section>
+      ) : (
+        <PageIntro
+          title="Release notes"
+          panel={intro}
+          aside={
+            !intro[0] &&
+            filtering && (
+              <p className="page-intro-filter">
+                Showing only {filter}
+                <button
+                  type="button"
+                  className="link-button"
+                  onClick={() => {
+                    setQuery('');
+                    setCategory('ALL');
+                  }}
+                >
+                  Show all
+                </button>
+              </p>
+            )
+          }
+        >
+          <IntroText stats={releases.length > 0 && releaseStats(releases)}>
+            New features, improvements and bug fixes shipped in every {productName} release, linked to their Jira tickets.
+          </IntroText>
+          {tools}
+        </PageIntro>
+      )}
+
+      {publicView && tools}
+
+      {user?.isAdmin && (
+        <HeaderActions>
+          <SensitiveReview
+            releases={allReleases}
+            onSaved={(updated) => setReleases((current) => current.map((r) => (r.id === updated.id ? updated : r)))}
+          />
+          <Link to="/upload" className="button button-primary hero-action">
+            Create release notes
+          </Link>
+          <CopyPublicLinkButton />
+        </HeaderActions>
+      )}
 
       {loading && <Spinner label="Loading release history" />}
       {error && <p className="status-text status-error">{error}</p>}
       {!loading && !error && releases.length === 0 && <p className="status-text">No {productName} release notes are published yet.</p>}
 
-      {!loading && !error && releases.length > 0 && (
-        <div className="releases-layout">
-          <aside className="releases-sidebar">
-            <nav aria-label="Versions">
-              <p className="sidebar-title">Versions</p>
-              <ul className="sidebar-versions">
-                {releases.map((release) => {
-                  const anchor = versionAnchor(release.version);
-                  return (
-                    <li key={release.id}>
-                      <a href={`#${anchor}`} className={activeAnchor === anchor ? 'active' : undefined}>
-                        <span className="sidebar-version">{release.version}</span>
-                        <span className="sidebar-date">
-                          {release.status === 'UPCOMING'
-                            ? `Coming ${release.plannedLabel ?? 'soon'}`
-                            : formatReleaseDate(release.releaseDate)}
-                          {release.items.length > 0 && ` · ${release.items.length} changes`}
-                        </span>
-                        <MixBar items={release.items} />
-                      </a>
-                    </li>
-                  );
-                })}
-              </ul>
-            </nav>
-            {!publicView && (
-              <JiraProjects
-                release={
-                  releases.find((r) => versionAnchor(r.version) === activeAnchor) ??
-                  releases.find((r) => r.isLatest) ??
-                  releases[0]
-                }
-              />
-            )}
-          </aside>
+      {hasReleases && (
+        <div
+          className={['releases-layout', showVersions && 'with-versions', showGlance && 'with-glance'].filter(Boolean).join(' ')}
+        >
+          {showVersions && (
+            <aside className="releases-sidebar" id="releases-versions">
+              <nav aria-label="Versions">
+                <p className="sidebar-title">Versions</p>
+                <ul className="sidebar-versions">
+                  {releases.map((release) => {
+                    const anchor = versionAnchor(release.version);
+                    return (
+                      <li key={release.id}>
+                        <a href={`#${anchor}`} className={activeAnchor === anchor ? 'active' : undefined}>
+                          <span className="sidebar-version">
+                            {release.version}
+                            {release.isLatest && <span className="sidebar-latest">Latest</span>}
+                          </span>
+                          <span className="sidebar-date">
+                            {release.status === 'UPCOMING'
+                              ? `Coming ${release.plannedLabel ?? 'soon'}`
+                              : formatReleaseDate(release.releaseDate)}
+                            {release.items.length > 0 && ` · ${release.items.length} changes`}
+                          </span>
+                          <MixBar items={release.items} />
+                        </a>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </nav>
+              {!publicView && (
+                <JiraProjects
+                  release={
+                    releases.find((r) => versionAnchor(r.version) === activeAnchor) ??
+                    releases.find((r) => r.isLatest) ??
+                    releases[0]
+                  }
+                />
+              )}
+            </aside>
+          )}
 
           <div className="releases-main">
-            <div className="releases-toolbar">
-              <input
-                type="search"
-                className="input search-input"
-                autoComplete="off"
-                placeholder={publicView ? 'Search changes…' : 'Search changes or Jira ID…'}
-                aria-label="Search release notes"
-                value={query}
-                onChange={(event) => setQuery(event.target.value)}
-              />
-              <div className="filter-chips" role="group" aria-label="Filter by type">
-                {['ALL', ...CATEGORY_ORDER].map((key) => (
-                  <button
-                    key={key}
-                    type="button"
-                    className={category === key ? 'chip chip-active' : 'chip'}
-                    aria-pressed={category === key}
-                    onClick={() => setCategory(key)}
-                  >
-                    {key === 'ALL' ? 'All' : CATEGORIES[key].label}
-                    <span className="chip-count">{totals[key] ?? 0}</span>
-                  </button>
-                ))}
-              </div>
-            </div>
-
             {visible.length === 0 && <p className="status-text">No changes match your search.</p>}
             {visible.map(({ release, items }) => (
               <ReleaseEntry
@@ -381,6 +474,7 @@ function ReleasesPage({ publicView = false }) {
                 items={items}
                 filtering={filtering}
                 canEdit={Boolean(user?.isAdmin)}
+                canDelete={Boolean(user?.isSuperAdmin)}
                 onChange={(updated) => {
                   const before = releases.find((r) => r.id === updated.id);
                   setReleases((current) => current.map((r) => (r.id === updated.id ? updated : r)));
@@ -399,11 +493,13 @@ function ReleasesPage({ publicView = false }) {
             ))}
           </div>
 
-          <GlanceRail
-            release={releases.find((r) => versionAnchor(r.version) === activeAnchor) ?? visible[0]?.release}
-            category={category}
-            onCategory={setCategory}
-          />
+          {showGlance && (
+            <GlanceRail
+              release={releases.find((r) => versionAnchor(r.version) === activeAnchor) ?? visible[0]?.release}
+              category={category}
+              onCategory={setCategory}
+            />
+          )}
         </div>
       )}
     </div>

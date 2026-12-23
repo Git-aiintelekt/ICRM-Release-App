@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { downloadAuditLogCsv, getAuditLog, getUsers, updateUserAccess } from '../services/adminSettingsService';
+import { IntroText, PageIntro } from '../components/PageIntro';
 import IntegrationsTab from '../components/IntegrationsTab';
 import MenuTab from '../components/MenuTab';
 import ProductsTab from '../components/ProductsTab';
@@ -50,6 +51,13 @@ const ACTION_FILTERS = [
   { value: 'PASSWORD_CHANGE', label: 'Password changes' },
   { value: 'INTEGRATION_SETTINGS', label: 'Connection settings changes' },
   { value: 'PRODUCT_CHANGE', label: 'Product changes' },
+];
+
+const ROLES = [
+  { value: 'superadmin', label: 'Super admin' },
+  { value: 'admin', label: 'Admin' },
+  { value: 'jira', label: 'Jira viewer' },
+  { value: 'user', label: 'User' },
 ];
 
 const PAGE_SIZE = 50;
@@ -136,7 +144,9 @@ function UsersTab() {
           onChange={(event) => setQuery(event.target.value)}
         />
         <p className="settings-hint">
-          Admins can always see Jira issues. Turn on <strong>Jira access</strong> for anyone else who should.
+          <strong>Super admin:</strong> everything. <strong>Admin:</strong> release notes, but not settings, users, products or
+          the audit log. <strong>Jira viewer:</strong> also sees the Jira and repository pages. <strong>User:</strong> reads
+          release notes.
         </p>
       </div>
       {error && (
@@ -151,8 +161,7 @@ function UsersTab() {
               <th scope="col">User</th>
               <th scope="col">Last sign-in</th>
               <th scope="col">Jira issues viewed</th>
-              <th scope="col">Jira access</th>
-              <th scope="col">Admin</th>
+              <th scope="col">Role</th>
               <th scope="col">Enabled</th>
             </tr>
           </thead>
@@ -183,20 +192,19 @@ function UsersTab() {
                     )}
                   </td>
                   <td>
-                    <Toggle
-                      checked={u.canViewJira}
-                      disabled={busy || u.isAdmin}
-                      label={`Jira access for ${u.username}`}
-                      onChange={(value) => change(u, { canViewJira: value })}
-                    />
-                  </td>
-                  <td>
-                    <Toggle
-                      checked={u.isAdmin}
+                    <select
+                      className="input role-select"
+                      value={u.role}
                       disabled={busy || isMe}
-                      label={`Admin access for ${u.username}`}
-                      onChange={(value) => change(u, { isAdmin: value })}
-                    />
+                      aria-label={`Role of ${u.username}`}
+                      onChange={(event) => change(u, { role: event.target.value })}
+                    >
+                      {ROLES.map((role) => (
+                        <option key={role.value} value={role.value}>
+                          {role.label}
+                        </option>
+                      ))}
+                    </select>
                   </td>
                   <td>
                     <Toggle
@@ -211,7 +219,7 @@ function UsersTab() {
             })}
             {visible.length === 0 && (
               <tr>
-                <td colSpan={6} className="empty-cell">
+                <td colSpan={5} className="empty-cell">
                   No users match your search.
                 </td>
               </tr>
@@ -388,14 +396,12 @@ function SettingsPage() {
 
   return (
     <div className="page settings-page">
-      <section className="page-hero">
-        <h1>Settings</h1>
-        <p className="page-lede">
-          Choose which signed-in users can see Jira issues, review who signed in and what they opened, check the Jira,
-          Bitbucket and GitHub connections, and choose which pages the left menu shows.
-        </p>
-      </section>
-
+      <PageIntro title="Settings">
+        <IntroText>
+          Choose each user&apos;s role, review who signed in and what they opened, manage products and clients, check the
+          Jira, Bitbucket and GitHub connections, and choose which pages the menu shows.
+        </IntroText>
+      </PageIntro>
       <div className="tabs" role="tablist" aria-label="Settings sections">
         {TABS.map((item) => (
           <button

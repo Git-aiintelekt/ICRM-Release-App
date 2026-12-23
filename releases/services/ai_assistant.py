@@ -3,7 +3,7 @@
 - chat(): the Release assistant answers questions about the selected product's or client's published release notes.
   The notes go in the system prompt (cached), so it answers only from what the user can already see.
 - release_summary(): a summary paragraph and highlights for a version, from its changes (review and Edit release).
-- email_message(): the message above the notes in the "Email / download" form.
+- email_message(): the message of the email in the "Email / download" form.
 
 Every call is a single streamed request (no tools, nothing saved). The release notes and Jira text are sent to
 Anthropic; nothing else from the app is. The key is ANTHROPIC_API_KEY (Settings → Integrations, or .env).
@@ -190,7 +190,7 @@ def release_summary(product_label: str, release: dict) -> dict:
 
 
 def email_message(product_label: str, release: dict, sender: str, instructions: str = "") -> str:
-    """The message shown above the attached notes."""
+    """The message of the email that carries the notes as an attachment."""
     counts = {}
     for item in release["items"]:
         counts[CATEGORY_NAMES.get(item["category"], item["category"])] = counts.get(

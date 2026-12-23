@@ -29,6 +29,20 @@ export function deleteItem(itemId) {
   return apiFetch(`/api/admin/release-items/${itemId}`, { method: 'DELETE' });
 }
 
+// Draft / approve: only approved changes go into the downloaded or emailed Word document.
+export function approveItem(itemId, approved) {
+  return apiFetch(`/api/admin/release-items/${itemId}/approval`, { method: 'POST', json: { approved } });
+}
+
+// Show a change that was hidden for sensitive information (safe), or hide it again.
+export function markItemSafe(itemId, safe) {
+  return apiFetch(`/api/admin/release-items/${itemId}/safe`, { method: 'POST', json: { safe } });
+}
+
+export function approveAllItems(releaseId, approved) {
+  return apiFetch(`/api/admin/releases/${releaseId}/approval`, { method: 'POST', json: { approved } });
+}
+
 export function addImage(releaseId, file, { caption, itemId } = {}) {
   const body = new FormData();
   body.append('file', file);
@@ -45,7 +59,7 @@ export function deleteImage(imageId) {
   return apiFetch(`/api/admin/release-images/${imageId}`, { method: 'DELETE' });
 }
 
-// One release's notes as an HTML file, emailed as an attachment. Resolves to { delivery, recipients, attachment }.
+// One release's approved changes as a Word document, emailed as an attachment. Resolves to { delivery, recipients, attachment }.
 // files: extra File objects to attach (sent as multipart then). Resolves to { delivery, recipients, attachment, files }.
 export function emailReleaseNotes(releaseId, { to, cc, message, files = [] }) {
   if (!files.length) {
@@ -59,7 +73,7 @@ export function emailReleaseNotes(releaseId, { to, cc, message, files = [] }) {
   return apiFetch(`/api/admin/releases/${releaseId}/email`, { method: 'POST', body });
 }
 
-// The same HTML file, downloaded (fetched with the sign-in token, so a plain link wouldn't work).
+// The same Word document, downloaded (fetched with the sign-in token, so a plain link wouldn't work).
 export async function downloadReleaseNotes(releaseId) {
   const token = getToken();
   const response = await fetch(`/api/admin/releases/${releaseId}/notes-file`, {
@@ -69,7 +83,7 @@ export async function downloadReleaseNotes(releaseId) {
     const body = response.headers.get('content-type')?.includes('application/json') ? await response.json() : null;
     throw new ApiError(response.status, body?.detail ?? `Download failed with status ${response.status}`);
   }
-  const name = /filename="([^"]+)"/.exec(response.headers.get('content-disposition') ?? '')?.[1] ?? 'release-notes.html';
+  const name = /filename="([^"]+)"/.exec(response.headers.get('content-disposition') ?? '')?.[1] ?? 'release-notes.docx';
   const url = URL.createObjectURL(await response.blob());
   const link = document.createElement('a');
   link.href = url;

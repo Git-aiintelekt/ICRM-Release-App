@@ -1,7 +1,9 @@
-import { Suspense, lazy, useState } from 'react';
+import { Suspense, lazy } from 'react';
 import AccessGate from './components/AccessGate';
-import AppSidebar from './components/AppSidebar';
 import SiteHeader from './components/SiteHeader';
+import SideMenu from './components/SideMenu';
+import TopMenu from './components/TopMenu';
+import { useWideScreen } from './lib/useWideScreen';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { ProductProvider, useProduct } from './context/ProductContext';
 import { isPublicPath, isTurnedOff } from './lib/navigation';
@@ -17,15 +19,18 @@ const AuditLogPage = lazy(() => import('./pages/AuditLogPage'));
 const BitbucketPage = lazy(() => import('./pages/BitbucketPage'));
 const CommitsPage = lazy(() => import('./pages/CommitsPage'));
 const DashboardPage = lazy(() => import('./pages/DashboardPage'));
+const EmailPage = lazy(() => import('./pages/EmailPage'));
 const ForgotPasswordPage = lazy(() => import('./pages/ForgotPasswordPage'));
 const ImportExportPage = lazy(() => import('./pages/ImportExportPage'));
 const JiraPage = lazy(() => import('./pages/JiraPage'));
 const ResetPasswordPage = lazy(() => import('./pages/ResetPasswordPage'));
+const SensitivePage = lazy(() => import('./pages/SensitivePage'));
 const SettingsPage = lazy(() => import('./pages/SettingsPage'));
 const AssistantChat = lazy(() => import('./components/AssistantChat'));
 
 const canViewJira = (user) => user.canViewJira;
 const isAdmin = (user) => user.isAdmin;
+const isSuperAdmin = (user) => user.isSuperAdmin;
 
 function Gated({ allowed, path, title, children }) {
   return (
@@ -61,13 +66,13 @@ function CurrentPage({ pathname, search }) {
         <section className="page-hero">
           <h1>This page is turned off</h1>
           <p className="page-lede">
-            An admin turned it off for everyone.{user.isAdmin ? ' Turn it back on in Settings → Menu.' : ''}
+            An admin turned it off for everyone.{user.isSuperAdmin ? ' Turn it back on in Settings → Menu.' : ''}
           </p>
           <div className="hero-actions">
             <Link to="/" className="button button-primary">
               Go to Release Notes
             </Link>
-            {user.isAdmin && (
+            {user.isSuperAdmin && (
               <Link to="/settings#menu" className="button button-secondary">
                 Settings → Menu
               </Link>
@@ -113,13 +118,25 @@ function CurrentPage({ pathname, search }) {
       );
     case '/audit':
       return (
-        <Gated allowed={isAdmin} path="/audit" title="Admin access required">
+        <Gated allowed={isSuperAdmin} path="/audit" title="Super admin access required">
           <AuditLogPage />
+        </Gated>
+      );
+    case '/email':
+      return (
+        <Gated allowed={isAdmin} path={`/email${search}`} title="Admin access required">
+          <EmailPage search={search} />
+        </Gated>
+      );
+    case '/sensitive':
+      return (
+        <Gated allowed={isAdmin} path="/sensitive" title="Admin access required">
+          <SensitivePage search={search} />
         </Gated>
       );
     case '/settings':
       return (
-        <Gated allowed={isAdmin} path="/settings" title="Admin access required">
+        <Gated allowed={isSuperAdmin} path="/settings" title="Super admin access required">
           <SettingsPage />
         </Gated>
       );
@@ -133,29 +150,28 @@ function CurrentPage({ pathname, search }) {
 function Shell({ pathname, search }) {
   const { user } = useAuth();
   const { product } = useProduct();
-  const [menuOpen, setMenuOpen] = useState(false);
+  const wide = useWideScreen();
   const publicPage = isPublicPath(pathname);
+  const showMenu = Boolean(user && !user.mustChangePassword && !publicPage);
   return (
     <>
-      <SiteHeader
-        pathname={pathname}
-        publicPage={publicPage}
-        menuOpen={menuOpen}
-        onToggleMenu={() => setMenuOpen((open) => !open)}
-      />
-      <div className="app-shell">
-        {user && !user.mustChangePassword && !publicPage && (
-          <AppSidebar pathname={pathname} open={menuOpen} onClose={() => setMenuOpen(false)} />
-        )}
-        <main className="site-main">
-          {/* A new product: the page starts over, so everything on it is loaded for that product. */}
-          <Suspense fallback={<p className="status-text page">Loading…</p>}>
-            <CurrentPage key={product?.id ?? 'none'} pathname={pathname} search={search} />
-          </Suspense>
-        </main>
-      </div>
+      {showMenu && wide ? (
+        <SideMenu pathname={pathname} />
+      ) : (
+        <>
+          {showMenu && <TopMenu pathname={pathname} />}
+          <SiteHeader pathname={pathname} publicPage={publicPage} belowMenu={showMenu} />
+        </>
+      )}
+      <main className={showMenu ? 'site-main menu-main' : 'site-main'}>
+        {/* A new product: the page starts over, so everything on it is loaded for that product. */}
+        <Suspense fallback={<p className="status-text page">Loading…</p>}>
+          <CurrentPage key={product?.id ?? 'none'} pathname={pathname} search={search} />
+        </Suspense>
+      </main>
+      {showMenu && <footer className="site-footer">Release Manager</footer>}
       {/* The robot assistant: signed-in pages only, unless an admin turned it off (Settings → Menu). */}
-      {user && !user.mustChangePassword && !publicPage && !user.hiddenMenus?.includes('robot') && (
+      {showMenu && !user.hiddenMenus?.includes('robot') && (
         <Suspense fallback={null}>
           <AssistantChat />
         </Suspense>

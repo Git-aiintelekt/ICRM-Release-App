@@ -1,33 +1,43 @@
 """Users on the existing app_user / app_user_security_group tables (unmanaged: Django never alters them).
 
-Admin rights follow iCRM/OFBiz: a user is an admin while they hold an active (from_date <= now < thru_date)
-FULLADMIN membership, the same rule as UserLoginSecurityGroup ... filterByDate(). FULLADMIN members can open
-Django Admin and have every permission there.
+Roles follow iCRM/OFBiz: a user has a role while they hold an active (from_date <= now < thru_date) membership of its
+group, the same rule as UserLoginSecurityGroup ... filterByDate():
+- FULLADMIN, the super admin: everything, Django Admin too;
+- RELEASE_ADMIN, the admin: the release notes (create, edit, approve, email), but not settings, users, products,
+  repositories, the audit log or deleting a whole version;
+- JIRA_VIEWER: reads the Jira and repository pages.
 """
 from django.contrib.auth.base_user import AbstractBaseUser, BaseUserManager
 from django.db import models, transaction
 from django.db.models import Q
 from django.utils import timezone
 
-ADMIN_GROUP_ID = "FULLADMIN"
+SUPER_ADMIN_GROUP_ID = "FULLADMIN"
+ADMIN_GROUP_ID = "RELEASE_ADMIN"
 JIRA_VIEWER_GROUP_ID = "JIRA_VIEWER"
-GROUP_CHOICES = [(ADMIN_GROUP_ID, "Admin (FULLADMIN)"), (JIRA_VIEWER_GROUP_ID, "Jira viewer (JIRA_VIEWER)")]
+GROUP_CHOICES = [(SUPER_ADMIN_GROUP_ID, "Super admin (FULLADMIN)"), (ADMIN_GROUP_ID, "Admin (RELEASE_ADMIN)"),
+                 (JIRA_VIEWER_GROUP_ID, "Jira viewer (JIRA_VIEWER)")]
+# Highest first; "user" (no group) reads the release notes only.
+ROLE_GROUPS = {"superadmin": SUPER_ADMIN_GROUP_ID, "admin": ADMIN_GROUP_ID, "jira": JIRA_VIEWER_GROUP_ID}
+
+
+def role_of(groups: set[str]) -> str:
+    return next((role for role, group in ROLE_GROUPS.items() if group in groups), "user")
 
 
 class AppUserManager(BaseUserManager):
-    def create_user(self, username, password=None, *, email=None, display_name=None, is_admin=False):
+    def create_user(self, username, password=None, *, email=None, display_name=None, role="user"):
         email = self.normalize_email(email).lower() if email else None
         user = self.model(username=username.strip().lower(), email=email, display_name=display_name or None)
         user.set_password(password)
         with transaction.atomic():
             user.save(using=self._db)
-            if is_admin:
-                user.set_group(ADMIN_GROUP_ID, True)
+            user.set_role(role)
         return user
 
     def create_superuser(self, username, password=None, **extra):
         extra.setdefault("email", username if "@" in username else None)
-        return self.create_user(username, password, is_admin=True, **extra)
+        return self.create_user(username, password, role="superadmin", **extra)
 
 
 class AppUser(AbstractBaseUser):
@@ -67,12 +77,22 @@ class AppUser(AbstractBaseUser):
         )
 
     @property
+    def role(self) -> str:
+        """superadmin, admin, jira or user."""
+        return role_of(self.active_groups())
+
+    @property
+    def is_super_admin(self) -> bool:
+        return self.role == "superadmin"
+
+    @property
     def is_admin(self) -> bool:
-        return ADMIN_GROUP_ID in self.active_groups()
+        """Works on the release notes: an admin or a super admin."""
+        return self.role in ("superadmin", "admin")
 
     @property
     def can_view_jira(self) -> bool:
-        return bool(self.active_groups() & {ADMIN_GROUP_ID, JIRA_VIEWER_GROUP_ID})
+        return self.role != "user"
 
     @property
     def must_change_password(self) -> bool:
@@ -92,6 +112,10 @@ class AppUser(AbstractBaseUser):
             return True
         return False
 
+    def set_role(self, role: str) -> bool:
+        """Make this the user's only role. True if anything changed."""
+        return any([self.set_group(group, group == ROLE_GROUPS.get(role)) for group in ROLE_GROUPS.values()])
+
     def save(self, *args, **kwargs):
         # set_password() leaves the new raw password in _password until the save: a changed password
         # (reset link, Django Admin, changepassword) ends every sign-in token issued before it.
@@ -101,12 +125,12 @@ class AppUser(AbstractBaseUser):
             from .tokens import revoke_all_tokens
             revoke_all_tokens(self.pk)
 
-    # ---- Django Admin access: FULLADMIN members only, with every permission ----
+    # ---- Django Admin access: super admins (FULLADMIN) only, with every permission ----
 
     @property
     def is_staff(self) -> bool:
-        # Not before the default admin has replaced its well-known password.
-        return self.is_active and self.is_admin and not self.must_change_password
+        # Not before a default login has replaced its well-known password.
+        return self.is_active and self.is_super_admin and not self.must_change_password
 
     @property
     def is_superuser(self) -> bool:
@@ -158,7 +182,7 @@ class UserTokenCutoff(models.Model):
 
 
 class PasswordChangeRequired(models.Model):
-    """This user must choose a new password before anything else works: set on the default admin account
+    """This user must choose a new password before anything else works: set on the default logins
     (manage.py setup), cleared by changing or resetting the password."""
     user = models.OneToOneField(AppUser, on_delete=models.CASCADE, primary_key=True, db_constraint=False,
                                 related_name="+", db_column="user_id")

@@ -17,12 +17,12 @@ from rest_framework.response import Response
 from audit import models as audit
 from audit.models import AuditLog
 from audit.service import record
-from config.api import (IsAdmin, IsSignedIn, LoginThrottle, PasswordResetThrottle, RegisterThrottle, bad_request,
+from config.api import (IsSignedIn, IsSuperAdmin, LoginThrottle, PasswordResetThrottle, RegisterThrottle, bad_request,
                         not_found)
 from config.mail import delivery_mode
 
 from .backends import EmailBackend
-from .models import ADMIN_GROUP_ID, JIRA_VIEWER_GROUP_ID, AppUser, AppUserSecurityGroup, PasswordChangeRequired
+from .models import ROLE_GROUPS, SUPER_ADMIN_GROUP_ID, AppUser, AppUserSecurityGroup, PasswordChangeRequired, role_of
 from .tokens import create_reset_token, create_token, read_reset_token, revoke_all_tokens, revoke_token
 
 log = logging.getLogger(__name__)
@@ -30,16 +30,21 @@ log = logging.getLogger(__name__)
 EMAIL_PATTERN = r"^[^@\s]+@[^@\s]+\.[^@\s]+$"
 
 
+def _role_json(user: AppUser) -> dict:
+    """isAdmin: works on the release notes (an admin or a super admin)."""
+    role = role_of(user.active_groups())
+    return {"role": role, "isSuperAdmin": role == "superadmin", "isAdmin": role in ("superadmin", "admin"),
+            "canViewJira": role != "user"}
+
+
 def user_json(user: AppUser) -> dict:
-    groups = user.active_groups()
     return {
         "id": user.id,
         "username": user.username,
         "email": user.email,
         "displayName": user.display_name,
-        "isAdmin": ADMIN_GROUP_ID in groups,
-        "canViewJira": bool(groups & {ADMIN_GROUP_ID, JIRA_VIEWER_GROUP_ID}),
-        # True for the default admin until its password is changed: the app shows only the change form.
+        **_role_json(user),
+        # True for a default login until its password is changed: the app shows only the change form.
         "mustChangePassword": user.must_change_password,
         # Left-menu pages an admin turned off for everyone (Settings → Menu).
         "hiddenMenus": _hidden_menus(),
@@ -280,7 +285,6 @@ def _iso(value):
 
 
 def admin_user_json(user: AppUser, stats: dict) -> dict:
-    groups = user.active_groups()
     count, last = stats.get(user.id, (0, None))
     return {
         "id": user.id,
@@ -288,8 +292,7 @@ def admin_user_json(user: AppUser, stats: dict) -> dict:
         "email": user.email,
         "displayName": user.display_name,
         "isEnabled": user.is_active,
-        "isAdmin": ADMIN_GROUP_ID in groups,
-        "canViewJira": bool(groups & {ADMIN_GROUP_ID, JIRA_VIEWER_GROUP_ID}),
+        **_role_json(user),
         "createdAt": _iso(user.created_at),
         "lastLoginAt": _iso(user.last_login),
         "jiraViewCount": count,
@@ -297,47 +300,44 @@ def admin_user_json(user: AppUser, stats: dict) -> dict:
     }
 
 
-def _other_active_admins(user_id: int) -> int:
+def _other_super_admins(user_id: int) -> int:
     now = timezone.now()
     return (
-        AppUserSecurityGroup.objects.filter(group_id=ADMIN_GROUP_ID, from_date__lte=now, user__is_active=True)
+        AppUserSecurityGroup.objects.filter(group_id=SUPER_ADMIN_GROUP_ID, from_date__lte=now, user__is_active=True)
         .exclude(thru_date__lte=now).exclude(user_id=user_id).values("user_id").distinct().count()
     )
 
 
 class UpdateUserAccessSerializer(serializers.Serializer):
-    is_admin = serializers.BooleanField(required=False, allow_null=True)
-    can_view_jira = serializers.BooleanField(required=False, allow_null=True)
+    role = serializers.ChoiceField(choices=[*ROLE_GROUPS, "user"], required=False, allow_null=True)
     is_enabled = serializers.BooleanField(required=False, allow_null=True)
 
 
 @api_view(["GET"])
-@permission_classes([IsAdmin])
+@permission_classes([IsSuperAdmin])
 def list_users(request):
     stats = _jira_view_stats()
     return Response([admin_user_json(u, stats) for u in AppUser.objects.order_by("username")])
 
 
 @api_view(["PATCH"])
-@permission_classes([IsAdmin])
+@permission_classes([IsSuperAdmin])
 def update_user(request, user_id):
     body = _valid(UpdateUserAccessSerializer, request)
     user = AppUser.objects.filter(pk=user_id).first()
     if user is None:
         raise not_found("User not found.")
-    is_admin, can_view_jira, is_enabled = body.get("is_admin"), body.get("can_view_jira"), body.get("is_enabled")
-    removing_admin = is_admin is False or is_enabled is False
-    if removing_admin and user.is_admin and _other_active_admins(user.id) == 0:
-        raise bad_request("At least one enabled admin must remain.")
-    if user.id == request.user.id and removing_admin:
-        raise bad_request("You can't remove your own admin access or disable yourself.")
+    role, is_enabled = body.get("role"), body.get("is_enabled")
+    removing = (role is not None and role != "superadmin") or is_enabled is False
+    if removing and user.is_super_admin and _other_super_admins(user.id) == 0:
+        raise bad_request("At least one enabled super admin must remain.")
+    if user.id == request.user.id and removing:
+        raise bad_request("You can't lower your own role or disable yourself.")
 
     changes = []
     with transaction.atomic():
-        if is_admin is not None and user.set_group(ADMIN_GROUP_ID, is_admin):
-            changes.append(f"{'granted' if is_admin else 'revoked'} admin")
-        if can_view_jira is not None and user.set_group(JIRA_VIEWER_GROUP_ID, can_view_jira):
-            changes.append(f"{'granted' if can_view_jira else 'revoked'} Jira access")
+        if role is not None and user.set_role(role):
+            changes.append(f"role: {role}")
         if is_enabled is not None and is_enabled != user.is_active:
             user.is_active = is_enabled
             user.save(update_fields=["is_active"])

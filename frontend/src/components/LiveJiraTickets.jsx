@@ -101,16 +101,6 @@ function LiveJiraTickets({ search }) {
 
   return (
     <div className="live-jira">
-      <div className="live-jira-toolbar">
-        <ClearCacheButton
-          busy={issues.loading}
-          onCleared={() => {
-            meta.reload();
-            releases.reload();
-            issues.reload();
-          }}
-        />
-      </div>
       <div className="audit-filters jira-filters">
         <label className="field">
           <span>Search</span>
@@ -160,8 +150,6 @@ function LiveJiraTickets({ search }) {
             ))}
           </select>
         </label>
-      </div>
-      <div className="audit-filters jira-filters">
         <label className="field">
           <span>Release version</span>
           <select className="input" value={allTickets ? ALL_TICKETS : release} onChange={setFilter('release')}>
@@ -194,6 +182,24 @@ function LiveJiraTickets({ search }) {
             onChange={setFilter('createdTo')}
           />
         </label>
+      </div>
+      {/* One line: how many tickets, which ones they are, and the page's buttons. */}
+      <div className="live-jira-toolbar">
+        <p className="settings-hint">
+          {issues.data && (
+            <strong>
+              About {formatNumber(issues.data.total)} {issues.data.total === 1 ? 'ticket' : 'tickets'}
+            </strong>
+          )}
+          {issues.data && issues.loading && ' · updating…'}
+          {issues.data && ' · '}
+          {release && <>The Jira issues of version {release}: the ones found in its release branch&apos;s commits.</>}
+          {allTickets && 'Every ticket in the Jira projects shown here, in any release or none.'}
+          {!release &&
+            !allTickets &&
+            !releases.loading &&
+            'No release is published yet. Publish one from Import / Export → Draft from a release branch, and its Jira issues are listed here.'}
+        </p>
         {(filters.createdFrom || filters.createdTo) && (
           <button
             type="button"
@@ -203,19 +209,15 @@ function LiveJiraTickets({ search }) {
             Clear dates
           </button>
         )}
+        <ClearCacheButton
+          busy={issues.loading}
+          onCleared={() => {
+            meta.reload();
+            releases.reload();
+            issues.reload();
+          }}
+        />
       </div>
-      {release ? (
-        <p className="settings-hint">
-          The Jira issues of version {release}: the ones found in its release branch&apos;s commits.
-        </p>
-      ) : (
-        !releases.loading && (
-          <p className="settings-hint">
-            No release is published yet. Publish one from Import / Export → Draft from a release branch, and its Jira issues
-            are listed here.
-          </p>
-        )
-      )}
       {meta.error && meta.status !== 503 && <p className="form-error">Filter lists unavailable: {meta.error}</p>}
       <Warnings items={meta.data?.warnings} />
 
@@ -228,11 +230,7 @@ function LiveJiraTickets({ search }) {
       >
         {(data) => (
           <>
-            <p className="settings-hint">
-              About {formatNumber(data.total)} {data.total === 1 ? 'ticket' : 'tickets'} · page {page.index + 1}
-              {issues.loading && ' · updating…'}
-            </p>
-            <div className="review-table-wrap">
+            <div className="review-table-wrap jira-table-wrap">
               <table className="data-table jira-table">
                 <thead>
                   <tr>
@@ -265,7 +263,7 @@ function LiveJiraTickets({ search }) {
                           <span className="cell-sub">Resolution: {issue.resolution}</span>
                         )}
                       </td>
-                      <td>{issue.assignee ?? 'Unassigned'}</td>
+                      <td className="nowrap">{issue.assignee ?? 'Unassigned'}</td>
                       <td>{issue.priority ?? '—'}</td>
                       <td className="nowrap">{formatDateTime(issue.updated)}</td>
                     </tr>

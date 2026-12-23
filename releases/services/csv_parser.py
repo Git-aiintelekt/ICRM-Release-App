@@ -12,6 +12,7 @@ import csv
 import io
 import re
 
+from ..models import ReleaseItem
 from .docx_parser import JIRA_RE, LABEL_TO_CATEGORY, MAX_BYTES, ParsedDoc, _parse_date, _parse_month_year
 from .release_categorizer import categorize
 
@@ -35,7 +36,7 @@ CATEGORY_NAMES = {
     "fixes": "BUG_FIX",
 }
 UPCOMING_WORDS = re.compile(r"upcoming|coming soon|planned|not yet released|scheduled", re.I)
-LIMITS = {"title": 500, "description": 1000, "jira_id": 20}
+LIMITS = {"title": 500, "description": ReleaseItem.DESCRIPTION_MAX, "jira_id": 20}
 
 
 class CsvParseError(ValueError):

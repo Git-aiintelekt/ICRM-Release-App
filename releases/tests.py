@@ -1,9 +1,12 @@
 """Release notes email and download (no database: the release JSON and the audit log are mocked)."""
+import io
 import smtplib
 import tempfile
+import zipfile
 from email import message_from_bytes
 from pathlib import Path
 from unittest import mock
+from xml.etree import ElementTree
 
 from django.core import mail
 from django.core.mail import EmailMessage
@@ -14,9 +17,19 @@ from config.mail import EmlFileBackend
 from integrations.tests.fakes import FakeProduct, FakeUser
 
 from . import api
-from .services import release_email
+from .models import ReleaseItem
+from .services import code_blocks, release_docx, release_email, sensitive
+from .services.docx_parser import parse_docx
+from .services.release_json import public_release_json
 
 ADMIN = FakeUser(admin=True)
+
+
+def document_xml(data: bytes) -> str:
+    with zipfile.ZipFile(io.BytesIO(data)) as docx:
+        return docx.read("word/document.xml").decode()
+
+
 VIEWER = FakeUser(jira=True)
 
 RELEASE = {
@@ -25,8 +38,9 @@ RELEASE = {
     "highlights": ["Search is 2x faster"], "knownIssues": ["Export of >10k rows is slow"], "upgradeNotes": [],
     "images": [],
     "items": [
-        {"id": 1, "category": "BUG_FIX", "title": "Fix login loop", "description": None, "jiraId": "CT-367", "images": []},
-        {"id": 2, "category": "NEW_FEATURE", "title": "Bulk <edit>", "description": "Edit many rows", "jiraId": None, "images": []},
+        {"id": 1, "category": "BUG_FIX", "title": "Fix login loop", "description": None, "jiraId": "CT-367", "approved": True, "images": []},
+        {"id": 2, "category": "NEW_FEATURE", "title": "Bulk <edit>", "description": "Edit many rows", "jiraId": None, "approved": True, "images": []},
+        {"id": 3, "category": "BUG_FIX", "title": "Unfinished draft", "description": None, "jiraId": "CT-900", "approved": False, "images": []},
     ],
 }
 
@@ -47,18 +61,44 @@ class ReleaseEmailTests(SimpleTestCase):
         force_authenticate(request, user=user)
         return view(request, release_id=release_id)
 
-    def test_html_is_escaped_grouped_and_links_jira(self):
-        html = release_email.notes_html(RELEASE)
-        self.assertIn("Faster &lt;search&gt; &amp; exports", html)
-        self.assertNotIn("<edit>", html)
-        self.assertLess(html.index("What&#x27;s new"), html.index("Bug fixes"))  # category order, not item order
-        self.assertIn('href="https://jira.test/browse/CT-367"', html)
-        self.assertIn("Released on October 1, 2026", html)
+    def test_document_is_grouped_escaped_and_has_no_links(self):
+        release = {**RELEASE, "upgradeNotes": ["See https://wiki.test/x for details."], "items": [
+            {**RELEASE["items"][0], "description": "Steps in [the guide|https://wiki.test/guide] (https://jira.test/browse/CT-1)\x0b"},
+            RELEASE["items"][1]]}
+        data = release_email.notes_docx(release)
+        with zipfile.ZipFile(io.BytesIO(data)) as docx:
+            files = {name: docx.read(name).decode() for name in docx.namelist()}
+        for name, content in files.items():
+            ElementTree.fromstring(content)  # well-formed, or Word refuses the file
+        xml = files["word/document.xml"]
+        self.assertIn("Faster &lt;search&gt; &amp; exports", xml)
+        self.assertLess(xml.index("What's new"), xml.index("Bug fixes"))  # category order, not item order
+        self.assertIn("Released on October 1, 2026 · 2 changes", xml)
+        self.assertIn("CT-367", xml)  # the number stays, as plain text
+        self.assertIn("Steps in the guide<", xml)
+        self.assertIn("See for details.", xml)
+        for link in ("jira.test", "wiki.test", "app.test", "w:hyperlink", "HYPERLINK"):
+            self.assertNotIn(link, xml + files["word/_rels/document.xml.rels"])
+        parsed = parse_docx(data)  # the app's own Word reader finds the same changes
+        self.assertEqual(parsed.version, "11.1")
 
-    def test_download_is_an_html_attachment(self):
+    def test_download_is_a_word_document_of_the_approved_changes(self):
         response = self.call(api.release_notes_file, ADMIN)
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response["Content-Disposition"], 'attachment; filename="iCRM-release-notes-11.1.html"')
+        self.assertEqual(response["Content-Disposition"], 'attachment; filename="iCRM-release-notes-11.1.docx"')
+        self.assertEqual(response["Content-Type"], release_docx.MIME_TYPE)
+        xml = document_xml(response.content)
+        self.assertIn("Fix login loop", xml)
+        self.assertNotIn("Unfinished draft", xml)
+
+    def test_nothing_is_downloaded_or_sent_while_every_change_is_a_draft(self):
+        drafts = {**RELEASE, "items": [{**i, "approved": False} for i in RELEASE["items"]]}
+        with mock.patch("releases.api.one_release_json", return_value=drafts):
+            for response in (self.call(api.release_notes_file, ADMIN),
+                             self.call(api.email_release, ADMIN, method="post", data={"to": ["a@x.test"]})):
+                self.assertEqual(response.status_code, 400)
+                self.assertIn("approved yet", response.data["detail"])
+        self.assertEqual(mail.outbox, [])
 
     def test_send_attaches_notes_and_audits(self):
         response = self.call(api.email_release, ADMIN, method="post",
@@ -68,13 +108,21 @@ class ReleaseEmailTests(SimpleTestCase):
         sent = mail.outbox[0]
         self.assertEqual((sent.to, sent.cc), (["a@x.test"], ["b@x.test"]))
         self.assertEqual(sent.subject, "iCRM Release 11.1 - release notes")
-        self.assertTrue(sent.body.startswith("FYI\n\n"))
-        self.assertIn("CT-367: Fix login loop", sent.body)
-        self.assertIn("http://app.test/#icrm-v111", sent.body)
+        # The message and the attachment's name: no list of changes, link or sender line.
+        self.assertEqual(sent.body, "FYI\n\nThe release notes are attached as iCRM-release-notes-11.1.docx.\n")
         name, content, mimetype = sent.attachments[0]
-        self.assertEqual((name, mimetype), ("iCRM-release-notes-11.1.html", "text/html"))
-        self.assertIn("Fix login loop", content)
+        self.assertEqual((name, mimetype), ("iCRM-release-notes-11.1.docx", release_docx.MIME_TYPE))
+        self.assertIn("Fix login loop", document_xml(content))
+        self.assertNotIn("Unfinished draft", document_xml(content) + sent.body)
         self.assertEqual(self.audit.call_args.args[1], "RELEASE_EMAIL")
+
+    def test_an_empty_message_only_names_the_attachment(self):
+        self.call(api.email_release, ADMIN, method="post", data={"to": ["a@x.test"], "message": "  "})
+        self.assertEqual(mail.outbox[0].body, "The release notes are attached as iCRM-release-notes-11.1.docx.\n")
+
+    def test_the_attachment_is_not_named_twice(self):
+        self.call(api.email_release, ADMIN, method="post", data={"to": ["a@x.test"], "message": "See iCRM-release-notes-11.1.docx."})
+        self.assertEqual(mail.outbox[0].body, "See iCRM-release-notes-11.1.docx.\n")
 
     def multipart(self, data):
         request = self.factory.post("/api/x", data, format="multipart")
@@ -90,7 +138,7 @@ class ReleaseEmailTests(SimpleTestCase):
         self.assertEqual(response.data["files"], ["Plan.pdf", "shot.png"])
         sent = mail.outbox[0]
         self.assertEqual(sent.to, ["a@x.test", "b@x.test"])
-        self.assertEqual([a[0] for a in sent.attachments], ["iCRM-release-notes-11.1.html", "Plan.pdf", "shot.png"])
+        self.assertEqual([a[0] for a in sent.attachments], ["iCRM-release-notes-11.1.docx", "Plan.pdf", "shot.png"])
         self.assertIn("files Plan.pdf, shot.png", self.audit.call_args.kwargs["details"])
 
     def test_unsafe_or_too_many_files_are_refused(self):
@@ -119,6 +167,148 @@ class ReleaseEmailTests(SimpleTestCase):
         self.assertEqual(response.status_code, 502)
         self.assertNotIn("535", response.data["detail"])
         self.assertIn("failed", self.audit.call_args.kwargs["details"])
+
+
+class ApprovalTests(SimpleTestCase):
+    """Changes are drafts until an admin approves them, one by one or all at once."""
+
+    factory = APIRequestFactory()
+
+    def setUp(self):
+        mock.patch("releases.api.transaction").start()
+        self.edited = mock.patch("releases.api._edited").start()
+        mock.patch("releases.api.one_release_json", return_value=RELEASE).start()
+        self.item = mock.Mock(approved=False, label="CT-367", release_version_id=5, title="Fix login", description="Works now",
+                              sensitive_cleared=None)
+        mock.patch("releases.api._get_item", return_value=self.item).start()
+        self.release = mock.Mock(pk=5)
+        self.drafts = mock.MagicMock()
+        self.drafts.__iter__.return_value = [mock.Mock(pk=1, title="ok", description=None, sensitive_cleared=None),
+                                             mock.Mock(pk=2, title="x", description="Password: hunter2", sensitive_cleared=None)]
+        self.drafts.exclude.return_value.update.return_value = 2
+        self.release.items.filter.return_value = self.drafts
+        mock.patch("releases.api._get_release", return_value=self.release).start()
+        self.addCleanup(mock.patch.stopall)
+
+    def call(self, view, user, data, **kwargs):
+        request = self.factory.post("/api/x", data, format="json")
+        force_authenticate(request, user=user)
+        return view(request, **kwargs)
+
+    def test_a_new_change_is_a_draft(self):
+        self.assertIs(ReleaseItem(title="x").approved, False)
+
+    def test_one_change_is_approved_and_moved_back(self):
+        self.assertEqual(self.call(api.approve_item, ADMIN, {"approved": True}, item_id=1).status_code, 200)
+        self.assertIs(self.item.approved, True)
+        self.item.save.assert_called_once_with(update_fields=["approved", "updated_at"])
+        self.assertEqual(self.edited.call_args.args[2], "approved change CT-367")
+        self.call(api.approve_item, ADMIN, {"approved": True}, item_id=1)  # already approved: nothing to save or audit
+        self.item.save.assert_called_once()
+        self.call(api.approve_item, ADMIN, {"approved": False}, item_id=1)
+        self.assertIs(self.item.approved, False)
+
+    def test_all_drafts_are_approved_at_once(self):
+        self.assertEqual(self.call(api.approve_release, ADMIN, {"approved": True}, release_id=5).status_code, 200)
+        self.release.items.filter.assert_called_once_with(approved=False)
+        self.drafts.exclude.assert_called_once_with(pk__in=[2])  # the one with a password stays a draft
+        self.assertIs(self.drafts.exclude.return_value.update.call_args.kwargs["approved"], True)
+        self.assertEqual(self.edited.call_args.args[2], "approved 2 changes")
+
+    def test_a_change_with_a_password_is_approved_only_after_it_was_checked(self):
+        self.item.description = "User: root, password: hunter2"
+        response = self.call(api.approve_item, ADMIN, {"approved": True}, item_id=1)
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("sensitive", response.data["detail"])
+        self.assertEqual(self.call(api.mark_item_safe, VIEWER, {"safe": True}, item_id=1).status_code, 403)
+        self.assertEqual(self.call(api.mark_item_safe, ADMIN, {"safe": True}, item_id=1).status_code, 200)
+        self.assertNotIn("hunter2", str(self.edited.call_args))  # the audit log names the kind, not the secret
+        self.assertEqual(self.call(api.approve_item, ADMIN, {"approved": True}, item_id=1).status_code, 200)
+        self.item.description += "0"  # another text: checked again
+        self.assertTrue(sensitive.unchecked(self.item))
+
+    def test_only_admins_and_a_value_is_needed(self):
+        self.assertEqual(self.call(api.approve_item, VIEWER, {"approved": True}, item_id=1).status_code, 403)
+        self.assertEqual(self.call(api.approve_release, VIEWER, {"approved": True}, release_id=5).status_code, 403)
+        self.assertEqual(self.call(api.approve_release, ADMIN, {}, release_id=5).status_code, 400)
+        self.edited.assert_not_called()
+
+
+class SensitiveTests(SimpleTestCase):
+    """Changes whose text holds passwords, server addresses or customers' details are hidden until an admin checks them."""
+
+    def kinds(self, text):
+        return {f["kind"] for f in sensitive.find("", text)}
+
+    def test_what_is_found(self):
+        for text, kind in {
+            "IP: 10.0.0.21 / User: root": "Server address",
+            "Password: s3cret!": "Password or secret key",
+            '"api_key": "abcd1234"': "Password or secret key",
+            "<PASSWORD>abc</PASSWORD>": "Password or secret key",
+            "mysql://app:pw1@db.test/x": "Password or secret key",
+            "From: Jo <jo@client.com>": "Email address",
+            "Call 210 555 1234": "Phone number",
+            "<PHONE_NUMBER>2105551234</PHONE_NUMBER>": "Phone number",
+            "<FIRST_NAME>Mandy</FIRST_NAME>": "Customer details",
+            "Card 4111 1111 1111 1111 declined": "Card number",
+        }.items():
+            self.assertIn(kind, self.kinds(text), text)
+
+    def test_ordinary_text_is_left_alone(self):
+        for text in ("password confirmation added", "Token expiry is longer", "Fixed in 10.9.0 and 10.8.5", "version 10.9.0.1",
+                     "party_id='20003555'", "Layaway 4000123456789", "On 2026-12-23 10:31:59.712", "<FIRST_NAME/> is empty"):
+            self.assertEqual(self.kinds(text), set(), text)
+
+    def test_hidden_changes_reach_nobody_else(self):
+        hidden = {**RELEASE["items"][0], "title": "Leaky", "sensitive": [{"kind": "Email address", "text": "a@b.co"}]}
+        release = {**RELEASE, "items": [*RELEASE["items"], hidden]}
+        self.assertNotIn("Leaky", str(public_release_json([release])))
+        self.assertNotIn("sensitive", str(public_release_json([release])))
+        self.assertNotIn("Leaky", str(release_email.approved_only(release)))  # though it is approved
+        with mock.patch("releases.api.one_release_json", return_value=release):
+            self.assertNotIn("Leaky", str(api._release_or_404(pk=5)))
+
+    def test_only_an_admin_can_ask_for_hidden_changes(self):
+        mock.patch("releases.api.products.from_request", return_value=FakeProduct()).start()
+        mock.patch("releases.api.release_sync.sync_in_background").start()
+        listed = mock.patch("releases.api.all_releases_json", return_value=[]).start()
+        self.addCleanup(mock.patch.stopall)
+        for user, url, included in ((ADMIN, "/x?hidden=1", True), (ADMIN, "/x", False), (VIEWER, "/x?hidden=1", False)):
+            request = APIRequestFactory().get(url)
+            force_authenticate(request, user=user)
+            api.list_releases(request)
+            self.assertIs(listed.call_args.kwargs["include_hidden"], included)
+
+
+class CodeBlockTests(SimpleTestCase):
+    def split(self, text):
+        return [(p["kind"], p["text"].strip()) for p in code_blocks.parts(text)]
+
+    def test_sql_in_a_sentence_and_over_several_lines(self):
+        self.assertEqual(self.split("Use -SELECT id FROM person WHERE party_id='2'\n>> Make it N"),
+                         [("text", "Use -"), ("code", "SELECT id FROM person WHERE party_id='2'"), ("text", ">> Make it N")])
+        self.assertEqual(self.split("Add:\nALTER TABLE a.b\n  ADD INDEX x (y);\nThen restart."),
+                         [("text", "Add:"), ("code", "ALTER TABLE a.b\n  ADD INDEX x (y);"), ("text", "Then restart.")])
+
+    def test_xml_json_java_and_marked_code(self):
+        self.assertEqual(self.split("Request:\n<A>\n  <B>1</B>\n</A>\nfails")[1], ("code", "<A>\n  <B>1</B>\n</A>"))
+        self.assertEqual(self.split('Send\n{\n "a": 1\n}\nnow')[1], ("code", '{\n "a": 1\n}'))
+        self.assertEqual(self.split("Was\npublic void run() {\n  int a = b.get(1);\n}\nbefore")[1],
+                         ("code", "public void run() {\n  int a = b.get(1);\n}"))
+        self.assertEqual(self.split("See {code:java}x y{code} there"), [("text", "See"), ("inline", "x y"), ("text", "there")])
+        self.assertEqual(self.split("It is <T>Void</T> now")[1], ("inline", "<T>Void</T>"))
+
+    def test_prose_stays_prose(self):
+        for text in ("Select a store from the list (new); update it", "Existing Implementation;\nWe have a tab.",
+                     "migrate runs CREATE TABLE IF NOT EXISTS with the same columns", "Fields under <CUSTOMER> in the response"):
+            self.assertFalse(code_blocks.has_code(code_blocks.parts(text)), text)
+
+    def test_word_document_shows_code_in_a_box(self):
+        release = {**RELEASE, "items": [{**RELEASE["items"][0], "description": "Run\nSELECT * FROM person\nand <T>1</T> stays"}]}
+        xml = document_xml(release_email.notes_docx(release))
+        self.assertIn('<w:pStyle w:val="Code"/></w:pPr><w:r><w:t xml:space="preserve">SELECT * FROM person</w:t>', xml)
+        self.assertIn("&lt;T&gt;1&lt;/T&gt;", xml)
 
 
 class EmlFileBackendTests(SimpleTestCase):
@@ -239,8 +429,9 @@ class PublicReadTests(SimpleTestCase):
     def test_list_is_public_without_jira_numbers(self):
         response = api.public_releases(self.factory.get("/api/public/releases"))
         self.assertEqual(response.status_code, 200)
-        self.assertEqual([item["title"] for item in response.data[0]["items"]], ["Fix login loop", "Bulk <edit>"])
+        self.assertEqual([item["title"] for item in response.data[0]["items"]], ["Fix login loop", "Bulk <edit>", "Unfinished draft"])
         self.assertNotIn("CT-367", str(response.data))
+        self.assertNotIn("approved", str(response.data))
         self.assertEqual(RELEASE["items"][0]["jiraId"], "CT-367")  # the signed-in JSON is left as it was
 
     @override_settings(PUBLIC_RELEASE_NOTES=True)
@@ -474,8 +665,9 @@ class ProductTests(SimpleTestCase):
     def test_release_files_and_emails_carry_the_product_name(self):
         mock.patch("integrations.credentials.stored", return_value={}).start()
         iuc = {**RELEASE, "productName": "IUC"}
-        self.assertEqual(release_email.file_name(iuc), "IUC-release-notes-11.1.html")
-        self.assertIn("<h1>IUC Release 11.1</h1>", release_email.notes_html(iuc))
+        self.assertEqual(release_email.file_name(iuc), "IUC-release-notes-11.1.docx")
+        self.assertEqual(release_email.file_name({**RELEASE, "productName": "iCRM – Citi Trends"}), "Citi_Trends-release-notes-11.1.docx")
+        self.assertIn("IUC Release 11.1", document_xml(release_email.notes_docx(iuc)))
 
 
 class PublicKeyTests(SimpleTestCase):
@@ -650,7 +842,9 @@ class AiAssistantTests(SimpleTestCase):
         self.stream.return_value.__enter__.return_value.get_final_message.return_value = _reply("Hello team, 11.1 is out.")
         response = self.call(api.ai_email_message, ADMIN, {"releaseId": 5, "instructions": "Mention the webinar"})
         self.assertEqual(response.data, {"message": "Hello team, 11.1 is out."})
-        self.assertIn("Mention the webinar", self.stream.call_args.kwargs["messages"][0]["content"])
+        prompt = self.stream.call_args.kwargs["messages"][0]["content"]
+        self.assertIn("Mention the webinar", prompt)
+        self.assertNotIn("Unfinished draft", prompt)
 
     def test_very_long_notes_leave_old_versions_out_and_say_so(self):
         from releases.services import ai_assistant
@@ -659,3 +853,63 @@ class AiAssistantTests(SimpleTestCase):
             text, left_out = ai_assistant._context("iCRM", [RELEASE, old])
         self.assertEqual(left_out, ["1.0"])
         self.assertIn("Not included (too long to send): versions 1.0", text)
+
+
+class DocxPictureTests(SimpleTestCase):
+    """Screenshots go into the Word document as pictures."""
+    PNG = b"\x89PNG\r\n\x1a\n" + b"\0\0\0\rIHDR" + (2000).to_bytes(4, "big") + (500).to_bytes(4, "big") + b"\x08\x06\0\0\0"
+    JPEG = (b"\xff\xd8\xff\xe0\x00\x04ab" + b"\xff\xc0\x00\x0b\x08" + (30).to_bytes(2, "big") + (40).to_bytes(2, "big") + b"\x01\x01\x11\0")
+    GIF = b"GIF89a" + (7).to_bytes(2, "little") + (9).to_bytes(2, "little")
+
+    def build(self, pictures, images=()):
+        import io
+        import zipfile
+        from releases.services import release_docx
+        data = release_docx.build(title="T", when="W", summary=None, highlights=[], known_issues=[], upgrade_notes=[], images=images,
+                                  sections=[("New", [{"title": "A", "description": "d", "jiraId": "CT-1", "pictures": pictures}])])
+        return zipfile.ZipFile(io.BytesIO(data))
+
+    def test_sizes(self):
+        from releases.services.release_docx import image_size
+        self.assertEqual(image_size(self.PNG, "image/png"), (2000, 500))
+        self.assertEqual(image_size(self.JPEG, "image/jpeg"), (40, 30))
+        self.assertEqual(image_size(self.GIF, "image/gif"), (7, 9))
+        for broken in (b"", b"\xff\xd8", b"\xff\xd8\xff\xff\xff", self.JPEG[:12]):
+            self.assertIsNone(image_size(broken, "image/jpeg"))
+
+    def test_pictures_are_in_the_document(self):
+        import xml.etree.ElementTree as ET
+        docx = self.build([{"data": self.PNG, "contentType": "image/png", "caption": 'The "new" <screen>'},
+                           {"data": b"RIFF", "contentType": "image/webp", "caption": None}],
+                          images=[{"data": self.JPEG, "contentType": "image/jpeg", "caption": None}])
+        self.assertEqual([n for n in docx.namelist() if "media" in n], ["word/media/image1.jpg", "word/media/image2.png"])
+        self.assertEqual(docx.read("word/media/image2.png"), self.PNG)
+        for name in ("word/document.xml", "word/_rels/document.xml.rels", "[Content_Types].xml"):
+            ET.fromstring(docx.read(name))
+        document = docx.read("word/document.xml").decode()
+        self.assertIn('r:embed="rIdImage2"', document)
+        self.assertIn('cx="5800000" cy="1450000"', document)  # shrunk to the text width, same shape
+        self.assertIn('Id="rIdImage2"', docx.read("word/_rels/document.xml.rels").decode())
+
+    def test_files_are_read_for_the_releases_pictures(self):
+        import tempfile
+        from pathlib import Path
+        from releases.services import release_email
+        name = "a" * 32 + ".png"
+        with tempfile.TemporaryDirectory() as folder, self.settings(IMAGE_DIR=folder), \
+                mock.patch.object(release_email, "ReleaseImage") as model:
+            Path(folder, name).write_bytes(self.PNG)
+            model.objects.filter.return_value.values_list.return_value = [(5, name), (6, "b" * 32 + ".png")]
+            image = {"contentType": "image/png", "caption": None}
+            release = release_email._with_pictures({"images": [], "items": [{"images": [{"id": 5, **image}, {"id": 6, **image}]}]})
+        self.assertEqual([p["data"] for p in release["items"][0]["pictures"]], [self.PNG])
+
+
+class CutDescriptionTests(SimpleTestCase):
+    def test_only_a_long_jira_text_ending_in_dots(self):
+        from releases.models import ReleaseItem
+        from releases.services.release_json import is_cut
+        long = "x" * 1990
+        for description, jira, cut in [(long + "…", "CT-1", True), (long, "CT-1", False), (long + "…", None, False),
+                                       ("short…", "CT-1", False), (None, "CT-1", False)]:
+            self.assertIs(is_cut(ReleaseItem(description=description, jira_id=jira)), cut)

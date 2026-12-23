@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { ApiState, HeroStats, JiraKeyLinks, NotConfigured, Pager } from '../components/IntegrationUI';
+import { IntroText, PageIntro } from '../components/PageIntro';
+import { ApiState, JiraKeyLinks, NotConfigured, Pager } from '../components/IntegrationUI';
 import { BranchEditor } from '../components/ScopeEditors';
 import { useAuth } from '../context/AuthContext';
 import { formatDateTime, useApi } from '../lib/integrationData';
@@ -178,21 +179,18 @@ function CommitsPage({ search = '' }) {
 
   return (
     <div className="page">
-      <section className="page-hero page-hero-split">
-        <div className="hero-text">
-          <h1>Commits &amp; pull requests</h1>
-          <p className="page-lede">Recent Bitbucket and GitHub activity, linked to Jira tickets by the keys in commit messages.</p>
-        </div>
-        {status.data && (
-          <HeroStats
-            items={[
+      <PageIntro title="Commits & pull requests">
+        <IntroText
+          stats={
+            status.data && [
               { label: 'Repositories', value: repositories.length, sub: status.data.bitbucket.workspace ?? undefined },
               { label: 'Jira projects', value: status.data.jira.projectKeys?.length ?? 0, sub: status.data.jira.projectKeys?.join(', ') },
-            ]}
-          />
-        )}
-      </section>
-
+            ]
+          }
+        >
+          Recent Bitbucket and GitHub activity, linked to Jira tickets by the keys in commit messages.
+        </IntroText>
+      </PageIntro>
       <div className="tabs" role="tablist" aria-label="Repository activity">
         {[
           ['commits', 'Commits'],
@@ -294,12 +292,12 @@ function CommitsPage({ search = '' }) {
                   {tab === 'pullrequests' && ' Pull requests into these branches.'}
                 </p>
               )}
-              {user?.isAdmin && (
+              {user?.isSuperAdmin && (
                 <button type="button" className="link-button" onClick={() => setManaging((open) => !open)} aria-expanded={managing}>
                   {managing ? 'Done adding / removing branches' : `Add / remove branches of ${slug}`}
                 </button>
               )}
-              {user?.isAdmin && managing && (
+              {user?.isSuperAdmin && managing && (
                 <div className="edit-panel">
                   <BranchEditor status={data} slug={slug} onChange={status.reload} />
                 </div>

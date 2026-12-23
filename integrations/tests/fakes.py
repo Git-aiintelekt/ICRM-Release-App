@@ -105,10 +105,11 @@ class FakeProduct:
 
 
 class FakeUser:
-    def __init__(self, *, admin=False, jira=False, id=7, username="tester@example.test"):
+    def __init__(self, *, admin=False, superadmin=None, jira=False, id=7, username="tester@example.test"):
         self.id = id
         self.username = username
         self.is_admin = admin
+        self.is_super_admin = admin if superadmin is None else superadmin  # admin=True alone: may do everything
         self.can_view_jira = admin or jira
         self.is_authenticated = True
         self.is_active = True

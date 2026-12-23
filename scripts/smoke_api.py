@@ -48,6 +48,7 @@ baseline = 0  # number of checks that existed before the integrations were added
 
 try:
     with transaction.atomic():
+        admin_user.set_role("superadmin")  # the script checks every endpoint; undone by the rollback
         # A plain (non-admin) user for the permission checks; removed by the rollback.
         other_user = AppUser.objects.create_user("smoke.plain@example.com", "smoke-plain-1", email="smoke.plain@example.com")
         plain = Client(**H, HTTP_AUTHORIZATION=f"Bearer {create_token(other_user.id)}")
@@ -93,11 +94,11 @@ try:
         check("users list", admin.get("/api/admin/users"), 200)
         check("audit log CSV", admin.get("/api/admin/audit-log.csv?action=LOGIN"), 200)
         check("audit log CSV, non-admin -> 403", plain.get("/api/admin/audit-log.csv"), 403)
-        body = check("grant Jira to user", admin.patch(f"/api/admin/users/{other_user.id}", {"canViewJira": True}, content_type=J), 200)
+        body = check("grant Jira to user", admin.patch(f"/api/admin/users/{other_user.id}", {"role": "jira"}, content_type=J), 200)
         assert body["canViewJira"] is True
         check("that user can now open Jira", plain.get("/api/jira-issues"), 200)
-        check("revoke Jira again", admin.patch(f"/api/admin/users/{other_user.id}", {"canViewJira": False}, content_type=J), 200)
-        check("cannot remove own admin -> 400", admin.patch(f"/api/admin/users/{admin_user.id}", {"isAdmin": False}, content_type=J), 400)
+        check("revoke Jira again", admin.patch(f"/api/admin/users/{other_user.id}", {"role": "user"}, content_type=J), 200)
+        check("cannot remove own admin -> 400", admin.patch(f"/api/admin/users/{admin_user.id}", {"role": "user"}, content_type=J), 400)
         body = check("audit log filtered", admin.get("/api/admin/audit-log?action=JIRA&limit=5"), 200)
         assert body["total"] >= 2, body
         check("audit log unknown action -> 400", admin.get("/api/admin/audit-log?action=NOPE"), 400)

@@ -86,7 +86,7 @@ function AddButton({ label, text = '+', placeholder, parentId }) {
 }
 
 // Header: which product, and which of its clients, every page shows. canAdd: admins get a "+" beside each.
-// "Shared (all clients)" is the product itself: what all its clients have in common (iCRM's clients all use it).
+// "Shared (all clients)" is the product itself: what all its clients have in common (C360's clients all use it).
 function ProductPicker({ canAdd }) {
   const { topProducts, product, top, clients, selectProduct } = useProduct();
   if (!product || (topProducts.length < 2 && clients.length === 0 && !canAdd)) {

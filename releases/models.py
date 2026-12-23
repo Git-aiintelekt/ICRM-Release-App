@@ -111,13 +111,20 @@ class ReleaseVersion(models.Model):
 
 
 class ReleaseItem(models.Model):
+    DESCRIPTION_MAX = 2000  # characters; longer Jira descriptions are cut at a word
+
     id = models.BigAutoField(primary_key=True)
     release_version = models.ForeignKey(ReleaseVersion, on_delete=models.CASCADE, related_name="items",
                                         db_column="release_version_id")
     category = models.CharField(max_length=50, choices=Category.choices)
     title = models.CharField(max_length=500)
-    description = models.CharField(max_length=1000, null=True, blank=True)
+    description = models.TextField(null=True, blank=True)  # mediumtext since releases/0008
     jira_id = models.CharField("Jira ID", max_length=20, null=True, blank=True)
+    # Added to the existing table by releases/0006. False = draft: shown to signed-in users and on the public page, but
+    # left out of the Word document that is downloaded or emailed.
+    approved = models.BooleanField(default=False, help_text="Only approved changes go into the downloaded / emailed document.")
+    # Added by releases/0007: the fingerprint of the text an admin marked as safe (services/sensitive.py).
+    sensitive_cleared = models.CharField(max_length=64, null=True, blank=True, editable=False)
     display_order = models.IntegerField(default=0)
     edited_at = models.DateTimeField(null=True, blank=True, editable=False)
     created_at = models.DateTimeField(default=timezone.now, editable=False)

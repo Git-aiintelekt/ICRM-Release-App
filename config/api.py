@@ -94,12 +94,23 @@ class IsSignedIn(permissions.BasePermission):
 
 
 class IsAdmin(permissions.BasePermission):
-    message = "This needs admin access (FULLADMIN security group)."
+    """Admins and super admins: the release notes."""
+    message = "This needs admin access."
 
     def has_permission(self, request, view):
         if request.user is None:
             raise exceptions.NotAuthenticated()
         return request.user.is_admin
+
+
+class IsSuperAdmin(permissions.BasePermission):
+    """Super admins only: settings, users, connections, products, repositories, the audit log, deleting a version."""
+    message = "This needs super admin access."
+
+    def has_permission(self, request, view):
+        if request.user is None:
+            raise exceptions.NotAuthenticated()
+        return request.user.is_super_admin
 
 
 # ---- Rate limits on the sign-in and public endpoints, per client IP (rates: REST_FRAMEWORK["DEFAULT_THROTTLE_RATES"]) ----

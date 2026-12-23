@@ -1,15 +1,15 @@
 """/api/integrations/...: live Jira, Bitbucket and GitHub data, read through the server so tokens never reach the
 browser. Repositories can be Bitbucket ("slug") or GitHub ("owner/name"); repos.Client sends each call to the right one.
 
-Reading: FULLADMIN or JIRA_VIEWER (the same rule, and the same audited denial, as /api/jira-issues).
-Refreshing the cache: FULLADMIN, audited as INTEGRATION_REFRESH.
-Scope: FULLADMIN can limit every screen to chosen Bitbucket branches (per repository) and Jira fix versions
+Reading: every role (super admin, admin, JIRA_VIEWER; the same rule, and the same audited denial, as /api/jira-issues).
+Refreshing the cache: admins, audited as INTEGRATION_REFRESH.
+Scope: super admins can limit every screen to chosen Bitbucket branches (per repository) and Jira fix versions
 (POST/DELETE /api/integrations/scope, audited as INTEGRATION_SCOPE). Requests for anything outside it get a 400.
-Connection settings: FULLADMIN enters the Jira / Bitbucket URL, accounts and tokens (GET/PUT
+Connection settings: super admins enter the Jira / Bitbucket URL, accounts and tokens (GET/PUT
 /api/integrations/credentials, audited as INTEGRATION_SETTINGS); tokens are never sent back.
-Release notes from Bitbucket: FULLADMIN lists the versions that have a release/ branch and drafts one version's
+Release notes from Bitbucket: an admin lists the versions that have a release/ branch and drafts one version's
 notes from its commits and Jira (release_generator.py). Nothing is saved: the draft is published like an upload.
-Products: every screen shows the repositories linked to the product of the request (releases.products); FULLADMIN
+Products: every screen shows the repositories linked to the product of the request (releases.products); a super admin
 links and unlinks them (POST / DELETE /api/integrations/products/<id>/repositories, audited as PRODUCT_CHANGE).
 Failures of one service come back as {"detail": "..."} with 400/404/502/503; the dashboard reports each section
 separately, so one service being down doesn't hide the other.
@@ -27,7 +27,7 @@ from rest_framework.response import Response
 
 from audit import models as audit
 from audit.service import record
-from config.api import CacheClearThrottle, IsAdmin, LoginThrottle
+from config.api import CacheClearThrottle, IsAdmin, IsSuperAdmin, LoginThrottle
 from jira.api import JiraAccess
 from releases import products
 from releases.models import Product, ProductRepository, ReleaseItem, ReleaseVersion
@@ -595,7 +595,7 @@ def _repository_add(request, slug):
 
 
 @api_view(["POST"])
-@permission_classes([IsAdmin])
+@permission_classes([IsSuperAdmin])
 @service_errors
 def scope_add(request):
     s = ScopeSerializer(data=request.data, context={"request": request})
@@ -617,7 +617,7 @@ def scope_add(request):
 
 
 @api_view(["DELETE"])
-@permission_classes([IsAdmin])
+@permission_classes([IsSuperAdmin])
 def scope_remove(request, scope_id):
     row = IntegrationScope.objects.filter(pk=scope_id).first()
     if row is None:
@@ -681,7 +681,7 @@ class CredentialsSerializer(serializers.Serializer):
 
 
 @api_view(["GET", "PUT"])
-@permission_classes([IsAdmin])
+@permission_classes([IsSuperAdmin])
 def credentials_settings(request):
     if request.method == "GET":
         return Response({"fields": credentials_json()})
@@ -703,7 +703,7 @@ class RevealSerializer(serializers.Serializer):
 
 @never_cache
 @api_view(["POST"])
-@permission_classes([IsAdmin])
+@permission_classes([IsSuperAdmin])
 @throttle_classes([LoginThrottle])
 def credential_reveal(request):
     """One saved key in full, for an admin who re-enters their own password (the eye button). Audited both ways;
@@ -792,7 +792,7 @@ def _product_or_404(product_id) -> Product | None:
 
 
 @api_view(["POST"])
-@permission_classes([IsAdmin])
+@permission_classes([IsSuperAdmin])
 @service_errors
 def product_repository_add(request, product_id):
     """Link a repository to the product. One the app doesn't have yet is checked in Bitbucket or GitHub and added first."""
@@ -819,7 +819,7 @@ def product_repository_add(request, product_id):
 
 
 @api_view(["DELETE"])
-@permission_classes([IsAdmin])
+@permission_classes([IsSuperAdmin])
 def product_repository_remove(request, product_id, slug):
     """Unlink a repository from the product. It stays in the app (other products may use it); a repository no
     product uses any more just isn't shown anywhere."""
@@ -883,7 +883,7 @@ def _rules_json(product) -> dict:
 
 
 @api_view(["GET", "POST"])
-@permission_classes([IsAdmin])
+@permission_classes([IsSuperAdmin])
 def client_rule_list(request, product_id):
     """GET: the client's rules. POST {kind, values, text}: add them (ones it has already are skipped)."""
     product, error = _client_or_error(product_id)
@@ -908,7 +908,7 @@ def client_rule_list(request, product_id):
 
 
 @api_view(["DELETE"])
-@permission_classes([IsAdmin])
+@permission_classes([IsSuperAdmin])
 def client_rule_remove(request, product_id, rule_id):
     """Remove one rule, or with rule_id 0 and ?kind=issue every hand-added issue of the client."""
     product, error = _client_or_error(product_id)

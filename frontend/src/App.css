@@ -7328,3 +7328,11 @@ body:has(.side-menu.collapsed) .robot {
     padding-bottom: 74px;
   }
 }
+
+/* The colour is painted only inside the text's own box: tall enough for the tails of p, g and q. */
+.page-intro-name {
+  display: inline-block;
+  padding-block: 2px 4px;
+  margin-block: -2px -4px;
+  line-height: 1.35;
+}

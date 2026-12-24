@@ -35,7 +35,7 @@ from jira.api import JiraAccess
 from releases import access, products
 from releases.models import Product, ProductRepository, ReleaseItem, ReleaseVersion
 
-from . import bitbucket_client, cache, client_rules, credentials, github_client, jira_client, key_sheet, release_generator, repos, scope
+from . import bitbucket_client, cache, client_rules, credentials, github_client, jira_client, key_sheet, release_generator, release_sync, repos, scope
 from .bitbucket_client import BRANCH_RE, SLUG_RE, BitbucketClient
 from .github_client import GitHubClient
 from .repo_names import INVALID_TEXT, is_github, is_valid
@@ -159,6 +159,21 @@ def _own_repository(request, slug) -> None:
 @permission_classes([JiraAccess])
 def status(request):
     return Response(_status_for(request.user, products.from_request(request)))
+
+
+@api_view(["POST"])
+@permission_classes([IsAdmin])
+@throttle_classes([CacheClearThrottle])
+@service_errors
+def refresh_release_notes(request):
+    """The Refresh button on Release Notes: adds what was committed to the published releases' branches since, as
+    drafts, now instead of at the next automatic sync."""
+    product = products.from_request(request)
+    added = release_sync.refresh_product(product)
+    count = sum(map(len, added.values()))
+    record(request, audit.INTEGRATION_REFRESH, request.user, target=product.label,
+           details=f"release notes refreshed from their branches: {count} changes added")
+    return Response({"added": count, "versions": {version: len(changes) for version, changes in added.items()}})
 
 
 @api_view(["POST"])

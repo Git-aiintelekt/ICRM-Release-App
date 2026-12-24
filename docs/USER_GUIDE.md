@@ -141,9 +141,10 @@ The home page (picture above): the release notes of the selected product or clie
 | Button | Does |
 |---|---|
 | **Create release notes** | Opens Import / Export. |
+| **Refresh** | Adds the newest commits and tickets of the published release branches now, as drafts, and says how many. |
 | **Copy public link** | Copies this product's or client's public page address. |
 | **Edit release** | Change date, status (released / coming soon), summary, highlights, known issues, upgrade notes; add a change or changes from CSV; add screenshots or videos; **Delete version**. |
-| **Edit** / **Delete** next to a change | Change or remove that one change. A deleted Jira issue is never added back automatically. |
+| **Edit** / **Delete** next to a change | Change or remove that one change. A deleted change is never added back automatically. |
 | **Approve** / **Move to draft** next to a change | Super admins only. Every change starts as a **Draft**. Only **Approved** ones show on the public page and go into the Word document you download or email. |
 | **Approve all** (next to Email / download) | Super admins only. Approves every draft of the version at once. |
 | **Sensitive info** (red button in the menu) | Changes hidden because their text may hold a password, server address or customer details. Click it to check them: **Edit text** to remove it, or **It's safe, show it**. **Open in new page** shows them one by one, with **Previous** / **Next** and **Back to Release Notes**. "This Jira has more lines" means the text was cut at 2,000 characters: open the Jira for the rest. |
@@ -376,7 +377,7 @@ stands in the corner.
 |---|---|
 | A ticket is open in Jira but not on the Dashboard. | No commit on that release branch names it (e.g. it is for the next version), or the selected client's rules leave it out. See **Jira Tickets → All Jira tickets**. |
 | I changed a ticket in Jira and the page still shows the old status. | **Clear cache & refresh** (Dashboard, Jira Tickets). Otherwise it updates within 5 minutes. |
-| A new commit's ticket isn't in the release notes yet. | It is added the next time the release notes are viewed (at most every 5 minutes), if its key is first in the commit message. |
+| A new commit isn't in the release notes yet. | An admin clicks **Refresh** on Release Notes. Otherwise it is added automatically when the release notes are viewed (at most every 5 minutes) and shows on the next view. In Bitbucket the commit needs a Jira key. |
 | A client sees another client's ticket. | Add Jira rules to the client (Settings → Products → the client's card). |
 | "No product or client is assigned to your account yet." | A super admin has to choose what you see: Settings → Users & access → Can see → Configure. |
 | A page or the robot is missing. | An admin turned it off (Settings → Menu), or it isn't turned on for your account (Settings → Users & access). |

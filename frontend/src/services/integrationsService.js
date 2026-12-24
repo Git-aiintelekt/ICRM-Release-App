@@ -22,6 +22,8 @@ export const getIntegrationStatus = (productId) =>
 export const refreshIntegrations = () => apiFetch(`${BASE}/refresh`, { method: 'POST' });
 // Forget the saved Jira / Bitbucket / GitHub answers (Clear cache & refresh): Jira viewers and admins.
 export const clearIntegrationCache = () => apiFetch(`${BASE}/cache/clear`, { method: 'POST' });
+// Admins: add what was committed to the published releases' branches since, as drafts: {added, versions}.
+export const refreshReleaseNotes = () => apiFetch(`${BASE}/release-notes/refresh`, { method: 'POST' });
 // Admins: limit every screen to chosen branches (kind BRANCH + repository) or Jira fix versions (kind FIX_VERSION).
 export const addScope = ({ kind, repository, value }) =>
   apiFetch(`${BASE}/scope`, { method: 'POST', json: { kind, repository, value } });

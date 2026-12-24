@@ -69,6 +69,28 @@ class ProductRepository(models.Model):
         return f"{self.product}: {self.repository}"
 
 
+class UserProductAccess(models.Model):
+    """A product or client a user or Jira viewer may see (access.py). New table release_user_access."""
+
+    # No database constraint: app_user is an existing table Django doesn't manage.
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="+", db_constraint=False)
+    product = models.ForeignKey(Product, on_delete=models.CASCADE, related_name="+")
+    # Only the changes and tickets of these Jira projects: "CT,IBP". Empty = all.
+    jira_projects = models.CharField(max_length=500, blank=True, default="")
+
+    class Meta:
+        db_table = "release_user_access"
+        ordering = ["product__display_order", "product"]
+        constraints = [models.UniqueConstraint(fields=["user", "product"], name="release_user_access_unique")]
+
+    def __str__(self):
+        return f"{self.user}: {self.product}"
+
+    @property
+    def projects(self) -> list[str]:
+        return [p for p in self.jira_projects.split(",") if p]
+
+
 class ReleaseVersion(models.Model):
     id = models.BigAutoField(primary_key=True)
     # Added to the existing table by releases/0002 (product_id, unique together with version).
@@ -120,8 +142,8 @@ class ReleaseItem(models.Model):
     title = models.CharField(max_length=500)
     description = models.TextField(null=True, blank=True)  # mediumtext since releases/0008
     jira_id = models.CharField("Jira ID", max_length=20, null=True, blank=True)
-    # Added to the existing table by releases/0006. False = draft: shown to signed-in users and on the public page, but
-    # left out of the Word document that is downloaded or emailed.
+    # Added to the existing table by releases/0006. False = draft: shown to signed-in users only, left out of
+    # the public page and of the Word document that is downloaded or emailed.
     approved = models.BooleanField(default=False, help_text="Only approved changes go into the downloaded / emailed document.")
     # Added by releases/0007: the fingerprint of the text an admin marked as safe (services/sensitive.py).
     sensitive_cleared = models.CharField(max_length=64, null=True, blank=True, editable=False)
@@ -227,6 +249,25 @@ class EmailTemplate(models.Model):
 
     class Meta:
         db_table = "release_email_template"
+        ordering = ["name"]
+
+    def __str__(self):
+        return self.name
+
+
+class EmailLogo(models.Model):
+    """A logo an admin can put at the top of a release notes email, shared by every product.
+    The file is <UPLOAD_DIR>/release-images/<file_name>, like the screenshots."""
+
+    name = models.CharField(max_length=100, unique=True)
+    file_name = models.CharField(max_length=100, editable=False)
+    content_type = models.CharField(max_length=50, editable=False)
+    added_at = models.DateTimeField(default=timezone.now, editable=False)
+    added_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+                                 related_name="+", db_constraint=False)
+
+    class Meta:
+        db_table = "release_email_logo"
         ordering = ["name"]
 
     def __str__(self):

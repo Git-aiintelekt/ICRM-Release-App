@@ -2,6 +2,7 @@ import { useAuth } from '../context/AuthContext';
 import { formatDateTime, serviceHealth } from '../lib/integrationData';
 import { Link } from '../lib/router';
 import { Spinner } from './Spinner';
+import { canOpen } from '../lib/areas';
 
 // Jira status, coloured by Jira's status category: to do (new), in progress (indeterminate), done.
 export function JiraStatusBadge({ status, category }) {
@@ -49,7 +50,7 @@ export function NotConfigured({ service, message }) {
     <div className="notice-card integration-notice">
       <h2>{SERVICE_NAMES[service] ?? service} is not connected yet</h2>
       <p>{message || `The server has no ${SERVICE_NAMES[service] ?? service} credentials configured.`}</p>
-      {user?.isSuperAdmin ? (
+      {canOpen(user, 'integrations') ? (
         <Link to="/settings#integrations" className="button button-secondary">
           See integration settings
         </Link>

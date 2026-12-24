@@ -3,8 +3,10 @@ import { createPortal } from 'react-dom';
 import { useProduct } from '../context/ProductContext';
 import { writeEmailMessage, writeReleaseSummary } from '../services/aiService';
 import AiButton from './AiButton';
-import { CATEGORIES, CATEGORY_ORDER } from '../lib/releaseFormat';
+import { CATEGORIES, CATEGORY_ORDER, CSV_TEMPLATE_URL } from '../lib/releaseFormat';
 import * as edit from '../services/adminReleaseEditService';
+import { LogoPicker } from './EmailLogos';
+import EmailPreview from './EmailPreview';
 import ScreenshotMedia from './ScreenshotMedia';
 
 const toLines = (text) =>
@@ -379,6 +381,17 @@ export function CsvImportButton({ release, onSaved }) {
           }
         }}
       />
+      <details className="csv-format">
+        <summary>CSV format</summary>
+        <p>
+          First row: <code>Category, Jira ID, Title, Description</code>. Then one change per row. Only <strong>Title</strong>{' '}
+          is required. Category is <strong>New</strong>, <strong>Improved</strong>, <strong>Fixed</strong> or{' '}
+          <strong>Security</strong>. In Excel, save as &ldquo;CSV UTF-8&rdquo;.{' '}
+          <a href={CSV_TEMPLATE_URL} download>
+            Download a sample CSV
+          </a>
+        </p>
+      </details>
       {error && (
         <p className="form-error edit-bar-message" role="alert">
           {error}
@@ -835,12 +848,14 @@ export function ReleaseEmailForm({ release }) {
   const [cc, setCc] = useState([]);
   const [message, setMessage] = useState('');
   const [files, setFiles] = useState([]); // extra attachments
-  const [saved, setSaved] = useState({ to: [], cc: [], templates: [] });
+  const [saved, setSaved] = useState({ to: [], cc: [], templates: [], logos: [] });
+  const [logoId, setLogoId] = useState(null); // no logo unless one is picked for this email
   const [book, setBook] = useState(null); // 'to' | 'cc' while the address book is open
   const [messages, setMessages] = useState(false); // the saved-messages popup is open
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   const [result, setResult] = useState(null);
+  const [preview, setPreview] = useState(null); // the email as the server would send it, while its popup is open
   const who = product?.label ?? 'this product';
   const approved = release.items.filter((item) => item.approved).length;
   const drafts = release.items.length - approved;
@@ -886,43 +901,59 @@ export function ReleaseEmailForm({ release }) {
     }
   };
 
-  const send = async (event) => {
+  // Nothing is sent from the form itself: it opens the preview, which has the Send button.
+  const [align, setAlign] = useState('left');
+  const [notes, setNotes] = useState(false); // attach the release notes document; nothing is attached by itself
+  const logo = saved.logos.some((l) => l.id === logoId) ? logoId : null; // null too once that logo is removed
+  const details = { to, cc: cc.filter((a) => !to.includes(a)), message, logo, align, notes };
+  const openPreview = async (event) => {
     event.preventDefault();
     setResult(null);
     if (!to.length) {
       setError('Choose or type at least one To address.');
       return;
     }
-    const sent = await run(() => edit.emailReleaseNotes(release.id, { to, cc: cc.filter((a) => !to.includes(a)), message, files }));
+    if (!message.trim() && !notes && !files.length) {
+      setError('The email is empty: type a message, or attach the release notes or a file.');
+      return;
+    }
+    const shown = await run(() => edit.previewReleaseEmail(release.id, details));
+    if (shown) setPreview(shown);
+  };
+  const send = async () => {
+    const sent = await run(() => edit.emailReleaseNotes(release.id, { ...details, files }));
     if (sent) {
+      setPreview(null);
       setResult(sent);
       setFiles([]);
+      setNotes(false);
     }
   };
 
+  const sentFiles = [result?.attachment, ...(result?.files ?? [])].filter(Boolean);
   const pickMessage = (t) => {
     setMessage(t.message);
     setMessages(false);
   };
 
   return (
-    <form className="sensitive-card email-form" onSubmit={send}>
+    <form className="sensitive-card email-form" onSubmit={openPreview}>
       <p className="field-hint">
-        The {approved} approved {approved === 1 ? 'change' : 'changes'} of version {release.version} of {who} are attached
-        as a Word document without links. The email says what you type in Message; a line naming
-        the attached document is added below it when it is sent.
+        The email has only what you type and attach here. <strong>Attach release notes</strong> adds the {approved} approved{' '}
+        {approved === 1 ? 'change' : 'changes'} of version {release.version} of {who} as a Word document without links.
         {drafts > 0 && ` ${drafts} still in draft ${drafts === 1 ? 'is' : 'are'} left out.`} The saved To / Cc addresses are{' '}
         {who}&apos;s only.
       </p>
       {approved === 0 && (
         <p className="form-error" role="status">
-          Nothing is approved yet. Approve changes on Release Notes, one by one or with Approve all, then reload this page.
+          Nothing is approved yet. A super admin approves changes on Release Notes, one by one or with Approve all; then reload this page.
         </p>
       )}
       <div className="email-addresses">
         <AddressPicker id="email-to" label="To" saved={saved.to} value={to} onChange={setTo} onAddSaved={() => setBook('to')} required disabled={busy} />
         <AddressPicker id="email-cc" label="Cc (optional)" saved={saved.cc} value={cc} onChange={setCc} onAddSaved={() => setBook('cc')} disabled={busy} />
       </div>
+      <LogoPicker logos={saved.logos} value={logo} onChange={setLogoId} align={align} onAlign={setAlign} onSaved={(logos) => setSaved({ ...saved, logos })} disabled={busy} />
       <div className="field email-message-field">
         <div className="address-label">
           <label htmlFor="email-message">Message (optional)</label>
@@ -932,7 +963,7 @@ export function ReleaseEmailForm({ release }) {
           {saved.templates.length > 0 && <span className="cell-sub">{saved.templates.length} saved</span>}
           <AiButton
             confirmReplace={message.trim() ? 'Replace the message with an AI draft?' : null}
-            write={async () => setMessage((await writeEmailMessage(release.id)).message)}
+            write={async () => setMessage((await writeEmailMessage(release.id, notes)).message)}
             disabled={busy}
           />
         </div>
@@ -952,12 +983,23 @@ export function ReleaseEmailForm({ release }) {
               hidden
             />
           </label>
+          <button type="button" className="ai-button attach-button" onClick={() => setNotes(true)} disabled={busy || notes || !approved}>
+            <span aria-hidden="true">📄</span> Attach release notes
+          </button>
           <span className="cell-sub">
-            Up to {MAX_EMAIL_FILES} files, {MAX_EMAIL_MB} MB together; sent with the release notes.
+            Up to {MAX_EMAIL_FILES} files, {MAX_EMAIL_MB} MB together.
           </span>
         </div>
-        {files.length > 0 && (
+        {(notes || files.length > 0) && (
           <ul className="attach-list">
+            {notes && (
+              <li>
+                <span className="attach-name">Release notes {release.version} (Word)</span>
+                <button type="button" className="chip-remove" onClick={() => setNotes(false)} disabled={busy} aria-label="Remove the release notes">
+                  ×
+                </button>
+              </li>
+            )}
             {files.map((f) => (
               <li key={`${f.name}-${f.size}`}>
                 <span className="attach-name" title={f.name}>
@@ -972,15 +1014,15 @@ export function ReleaseEmailForm({ release }) {
           </ul>
         )}
       </div>
-      {error && (
+      {error && !preview && (
         <p className="form-error" role="alert">
           {error}
         </p>
       )}
       {result && (
         <p className="form-success" role="status">
-          {DELIVERY_NOTES[result.delivery] ?? 'Sent'} to {result.recipients.join(', ')}, with{' '}
-          {[result.attachment, ...(result.files ?? [])].join(', ')} attached.
+          {DELIVERY_NOTES[result.delivery] ?? 'Sent'} to {result.recipients.join(', ')}
+          {sentFiles.length > 0 ? `, with ${sentFiles.join(', ')} attached.` : ', without attachments.'}
         </p>
       )}
       <div className="edit-actions email-actions">
@@ -989,9 +1031,22 @@ export function ReleaseEmailForm({ release }) {
         </button>
         <span className="edit-actions-spacer" />
         <button type="submit" className="button button-primary" disabled={busy || !approved}>
-          {busy ? 'Working…' : `Send email${to.length ? ` to ${new Set([...to, ...cc]).size}` : ''}`}
+          {busy ? 'Working…' : 'Preview email'}
         </button>
       </div>
+      {preview && (
+        <EmailPreview
+          email={preview}
+          files={files}
+          busy={busy}
+          error={error}
+          onSend={send}
+          onClose={() => {
+            setPreview(null);
+            setError(null);
+          }}
+        />
+      )}
       {messages && (
         <MessageBook templates={saved.templates} current={message} onUse={pickMessage} onSaved={setSaved} onClose={() => setMessages(false)} />
       )}

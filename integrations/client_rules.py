@@ -7,6 +7,9 @@ issues. A client's rules pick its own (each one is enough):
 - a "Source Client" value: issues whose Jira field JIRA_SOURCE_CLIENT_FIELD has it ("TT-Citi");
 - a single issue, added or imported by hand ("ICRM-123").
 
+An issue added by hand to one client is not another client's of the same product: with the whole project CS on PB and
+CS-9 added to Citi, PB gets every CS issue but CS-9 ("elsewhere" in the rules). Added by hand to both, both have it.
+
 A client without rules keeps everything on the branch, as before. Drafting (release_generator.generate) and the
 release sync (release_sync.sync_release) apply the rules; issues already in a release stay until an admin removes them.
 Rules are IntegrationScope rows (CLIENT_* kinds) whose repository is the client's product id.
@@ -14,6 +17,8 @@ Rules are IntegrationScope rows (CLIENT_* kinds) whose repository is the client'
 import re
 
 from django.conf import settings
+
+from releases.models import Product
 
 from . import cache
 from .jira_client import JiraClient, jql_list, quote
@@ -32,12 +37,18 @@ def owner(product) -> str:
 
 
 def rules_for(product) -> dict:
-    """{"projects": [...], "sources": [...], "issues": [...]} of the client, each as {id, value}."""
-    found = {name: [] for name in NAMES.values()}
+    """{"projects": [...], "sources": [...], "issues": [...]} of the client, each as {id, value}, and "elsewhere":
+    the issues added by hand to the product's other clients and not to this one, as {value, client}."""
+    found = {**{name: [] for name in NAMES.values()}, "elsewhere": []}
     if product is None or getattr(product, "parent_id", None) is None:  # only clients have rules
         return found
     for row in IntegrationScope.objects.filter(kind__in=NAMES, repository=owner(product)).order_by("value"):
         found[NAMES[row.kind]].append({"id": row.id, "value": row.value})
+    others = {owner(p): p.name for p in Product.objects.filter(parent_id=product.parent_id).exclude(pk=product.id)}
+    own = _values(found, "issues")
+    for row in IntegrationScope.objects.filter(kind=CLIENT_ISSUE, repository__in=others).order_by("value"):
+        if row.value.upper() not in own:
+            found["elsewhere"].append({"value": row.value, "client": others[row.repository]})
     return found
 
 
@@ -46,13 +57,17 @@ def is_active(rules: dict) -> bool:
 
 
 def _values(rules, name) -> set[str]:
-    return {entry["value"].strip().upper() for entry in rules[name]}
+    return {entry["value"].strip().upper() for entry in rules.get(name, [])}
 
 
 def matches(key: str, issue: dict | None, rules: dict) -> bool:
     """Whether the issue (key, and release_generator._jira_issues' entry with sourceClients) is the client's."""
     key = key.upper()
-    if key in _values(rules, "issues") or key.split("-")[0] in _values(rules, "projects"):
+    if key in _values(rules, "issues"):
+        return True
+    if key in _values(rules, "elsewhere"):
+        return False
+    if key.split("-")[0] in _values(rules, "projects"):
         return True
     sources = _values(rules, "sources")
     return bool(sources) and any(text.strip().upper() in sources for text in (issue or {}).get("sourceClients", []))
@@ -104,10 +119,12 @@ def jql_clause(rules: dict) -> str | None:
             parts.append(f"{cf} in {jql_list(sources)}")
         else:
             parts += [f"{cf} ~ {quote(value)}" for value in sources]
-    keys = sorted(_values(rules, "issues"))
-    if keys:  # JQL naming an issue Jira doesn't know is an error: only the ones it shows
-        known = JiraClient().issue_statuses(keys)
-        keys = [k for k in keys if k in known]
+    keys, elsewhere = sorted(_values(rules, "issues")), sorted(_values(rules, "elsewhere"))
+    if keys or elsewhere:  # JQL naming an issue Jira doesn't know is an error: only the ones it shows
+        known = JiraClient().issue_statuses(keys + elsewhere)
+        keys, elsewhere = [k for k in keys if k in known], [k for k in elsewhere if k in known]
+        if parts and elsewhere:
+            parts = [f"(({' OR '.join(parts)}) AND key not in {jql_list(elsewhere)})"]
         if keys:
             parts.append(f"key in {jql_list(keys)}")
     return "(" + " OR ".join(parts) + ")" if parts else "key is EMPTY"
@@ -134,4 +151,6 @@ def describe(rules: dict) -> str:
         parts.append(f"{settings.JIRA_SOURCE_CLIENT_FIELD} " + ", ".join(e["value"] for e in rules["sources"]))
     if rules["issues"]:
         parts.append(f"{len(rules['issues'])} issue(s) added by hand")
+    if rules.get("elsewhere"):
+        parts.append(f"without {len(rules['elsewhere'])} issue(s) added by hand to other clients")
     return "; ".join(parts)

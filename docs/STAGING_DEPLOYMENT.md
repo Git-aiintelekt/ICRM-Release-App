@@ -195,6 +195,9 @@ There is no SQL file to import: `setup` builds everything (`accounts/management/
 | `releases` 0007 | `release_item.sensitive_cleared`. Changes that look sensitive are hidden at once: check them with the **Sensitive info** button on Release Notes |
 | `releases` 0008 | `release_item.description` becomes `mediumtext` (descriptions up to 2,000 characters). Afterwards run `.venv\Scripts\python manage.py refill_descriptions` to see which old descriptions were cut, then again with `--apply` to read them from Jira again; approved ones it changes go back to draft |
 | `releases` 0009 | The product **iCRM** is renamed **C360**; everything under it stays the same |
+| `releases` 0010 | New table `release_user_access`: the products and clients each user sees |
+| `accounts` 0004 | New table `admin_areas`: the menus and Settings tabs chosen for each admin; existing tables are not changed |
+| `releases` 0011 | New table `release_email_logo` (logos for emails; the files are in `UPLOAD_DIR`); existing tables are not changed |
 
 4. **Mark Latest** for each product (nothing to do on an empty database), then **create the default admin** when there
    are no users.
@@ -314,7 +317,8 @@ Do this once, together with the release manager, at `https://<host name>`.
    encrypted and shown masked; the eye shows one in full only after the admin re-enters their password (audited).
 3. **Set up products and clients:** **Settings → Products**. C360, IUC and Sales Audit exist already; add each IUC client
    and link its repository (a Bitbucket slug, or a GitHub `owner/name`).
-4. **Grant access:** **Settings → Users & access**. Choose super admin (`FULLADMIN`), admin (`RELEASE_ADMIN`, release
+4. **Grant access:** **Settings → Users & access**. Users and Jira viewers see no release notes until their products and
+   clients are chosen under **Can see → Configure**; after an update from before `releases/0010` do this for the existing accounts too. Choose super admin (`FULLADMIN`), admin (`RELEASE_ADMIN`, release
    notes only) or Jira viewer (`JIRA_VIEWER`, Jira and Bitbucket pages) to the people who need it. Self sign-up is limited to `@aiintelekt.com` addresses unless `.env` says
    otherwise.
 5. **AI (optional):** **Settings → Integrations → Anthropic API key (AI)**, **Save**, then reload the
@@ -332,7 +336,7 @@ Do this once, together with the release manager, at `https://<host name>`.
 | App is up | `curl http://127.0.0.1:8000/api/health` on the server | `{"status":"ok","database":"ok"}` (503 = database unreachable) |
 | Through the proxy | Open `https://<host name>/api/health` | the same, over https |
 | Configuration | `.venv\Scripts\python manage.py check --deploy` | no errors (warnings about HSTS are expected until step 3's https settings are on) |
-| Migrations | `.venv\Scripts\python manage.py showmigrations releases integrations` | `[X]` on every line (releases up to 0009, integrations up to 0008) |
+| Migrations | `.venv\Scripts\python manage.py showmigrations releases integrations` | `[X]` on every line (releases up to 0011, integrations up to 0009) |
 | Sign-in | Sign in with the new admin password | Dashboard opens |
 | Integrations | Settings → Integrations → Refresh and test connections | Jira and Bitbucket **Connected** |
 | Robot assistant | Click the robot (or **✦ Ask**) → "Open tickets" | The latest release's Jira counts and open tickets |

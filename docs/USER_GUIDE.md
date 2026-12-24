@@ -47,7 +47,7 @@ product (e.g. C360 – Citi), and builds them from the work that was actually sh
 | **Client** | A customer of a product with its own release notes, e.g. C360 – Citi. **Shared (all clients)** is the product itself. |
 | **Version** | One release, e.g. 10.9.0: released or **Coming soon**, with its changes. |
 | **Latest** | The released version with the highest number. |
-| **Release branch** | `release/<product>_release_<version>_<date>`, e.g. `release/icrm_release_10_9_0_18122025`. |
+| **Release branch** | `release/icrm_release_<version>_<date>`, for every product, e.g. `release/icrm_release_10_9_0_18122025`: version 10.9.0, 18 December 2025 ([section 11](#release-branch-names-and-dates)). |
 | **Jira key** | The ticket's ID, e.g. `CS-6809`. Written at the start of a commit message, it links the commit to the ticket. |
 
 ## 2. The release process from start to finish
@@ -70,7 +70,8 @@ product (e.g. C360 – Citi), and builds them from the work that was actually sh
    reads the branch's commits that aren't on the previous version's branch, looks up each Jira key and fills in the
    changes.
 3. **Review and publish:** every field can be edited before **Publish**. Nothing is saved until then.
-4. **Approve:** each change starts as a **Draft**. **Approve** the ones to send, or **Approve all**.
+4. **Approve** (super admins): each change starts as a **Draft**. **Approve** the ones to send and to show on
+   the public page, or **Approve all**.
 5. **Keep it up to date:** issues committed to the release branch later are **added automatically** the next time
    the release notes are viewed. The **Dashboard** and **Jira Tickets** show each ticket's live Jira status.
 6. **Share:** **Email / download** on the version (with saved To / Cc addresses, a message and attachments), or the
@@ -85,13 +86,16 @@ its notes and counts keep only its own tickets.
 
 | Role | Can |
 |---|---|
-| **Everyone signed in** | Read release notes, search, use the robot assistant. |
+| **Everyone signed in** | Read the release notes of the products and clients assigned to them, search, use the robot assistant. |
 | **Jira viewer** (`JIRA_VIEWER`) | Also: Dashboard, Jira Tickets, Repositories, Commits & Pull Requests, Jira numbers in the notes. |
-| **Admin** (`RELEASE_ADMIN`) | Also: create, edit, approve, publish and e-mail release notes. Not: settings, users, products, repositories, audit log, deleting a whole version. |
+| **Admin** (`RELEASE_ADMIN`) | Also: create, edit, delete, publish and e-mail changes of release notes; open the menus and Settings tabs a super admin chose for them (usually every menu, the audit log, Menu, Email logos and Server settings). Not: approving changes, deleting a whole version. |
 | **Super admin** (`FULLADMIN`) | Everything, also settings, users, products and clients, integrations, menu, audit log and deleting versions. |
-| **Clients (no account)** | Only their public link: their own release notes, without Jira numbers. |
+| **Clients (no account)** | Only their public link: the approved changes of their own release notes, without Jira numbers. |
 
-Super admins give roles in **Settings → Users & access**. Pages a super admin turned off (Settings → Menu) are hidden for everyone.
+**Users and Jira viewers see only the products and clients assigned to them**, and nothing until a super admin assigns
+some ([section 15](#who-sees-what)).
+
+Super admins give roles in **Settings → Users & access**. Pages an admin turned off (Settings → Menu) are hidden for everyone.
 
 ## 4. Signing in
 
@@ -99,8 +103,8 @@ Super admins give roles in **Settings → Users & access**. Pages a super admin 
 
 - Sign in with your **e-mail** and **password**. The eye shows the password as you type.
 - **Forgot password?** e-mails a link (valid for 30 minutes, usable once).
-- **Create one:** self sign-up, for company e-mail addresses only. A new account can read release notes; an admin
-  gives more access.
+- **Create one:** self sign-up, for company e-mail addresses only. A new account sees no
+  release notes until a super admin assigns products or clients to it.
 - After 5 wrong passwords the account is locked for 15 minutes.
 - The first sign-in of a default login (superadmin or admin) asks for a new password before anything else.
 
@@ -139,8 +143,8 @@ The home page (picture above): the release notes of the selected product or clie
 | **Copy public link** | Copies this product's or client's public page address. |
 | **Edit release** | Change date, status (released / coming soon), summary, highlights, known issues, upgrade notes; add a change or changes from CSV; add screenshots or videos; **Delete version**. |
 | **Edit** / **Delete** next to a change | Change or remove that one change. A deleted Jira issue is never added back automatically. |
-| **Approve** / **Move to draft** next to a change | Every change starts as a **Draft**. Only **Approved** ones go into the Word document you download or email. |
-| **Approve all** (next to Email / download) | Approves every draft of the version at once. |
+| **Approve** / **Move to draft** next to a change | Super admins only. Every change starts as a **Draft**. Only **Approved** ones show on the public page and go into the Word document you download or email. |
+| **Approve all** (next to Email / download) | Super admins only. Approves every draft of the version at once. |
 | **Sensitive info** (red button in the menu) | Changes hidden because their text may hold a password, server address or customer details. Click it to check them: **Edit text** to remove it, or **It's safe, show it**. **Open in new page** shows them one by one, with **Previous** / **Next** and **Back to Release Notes**. "This Jira has more lines" means the text was cut at 2,000 characters: open the Jira for the rest. |
 | **Email / download** | Opens in a new browser tab: send the notes to a client, or download them ([section 12](#12-emailing-release-notes-to-a-client)). |
 
@@ -156,6 +160,7 @@ Live Jira status of each published release branch (Jira viewers and admins).
   names (e.g. work for the next version) is not counted; **See every open ticket in Jira Tickets →** lists those.
 - **Open tickets:** the first 5, with **View all N open tickets →** to Jira Tickets.
 - **By status**, **By issue type**, **By Jira project:** the release's tickets in bars.
+- **Release progress** and **Bug fixes** (the last two lines): how much of the release is finished, in words and percent.
 - **Published release branches:** every release in one table.
 - **Clear cache & refresh:** counts are kept for 5 minutes; after changing a ticket in Jira, click it to see the
   change at once.
@@ -182,6 +187,10 @@ Live tickets from Jira, with filters: **Search** (key or text), **Status categor
 
 The Bitbucket and GitHub repositories linked to the selected product or client, and their release branches with the
 last commit. **Add / remove repositories** and **Add / remove branches** (super admins) choose what the pages show.
+**Hiding a version:** removing its release branch takes it out of all the product's repositories at once (the app asks
+first) and hides the version on every page and on the public page; Import / Export shows it as not published. Nothing
+is deleted: add the branch back to show the version again, with its notes. Products that share a repository share its
+branches too.
 
 ## 10. Commits & Pull Requests
 
@@ -207,11 +216,40 @@ Check the product or client in the menu first: the review says where it **publis
    New, otherwise Improved).
 3. **Review:** edit the version, date, status, summary, highlights, known issues, upgrade notes and each change;
    remove what shouldn't be there; add screenshots.
-4. **Publish.** The version appears on Release Notes, with every change as a **Draft**: approve them there before you
-   download or e-mail the notes.
+4. **Publish.** The version appears on Release Notes, with every change as a **Draft**: a super admin approves them there before you
+   download or e-mail the notes, or share the public link.
 
 A version that already exists is refused: edit it on Release Notes, or delete it and draft again.
 **Or pick the branch yourself** drafts from any branch (e.g. a client's own branch or a hotfix).
+
+### Release branch names and dates
+
+| Branch name | What the app does |
+|---|---|
+| `release/icrm_release_10_9_0_18122025` | A release branch: listed as version 10.9.0, counted on the Dashboard, new tickets added automatically once published. |
+| `icrm_release_10_9_0_18122025` (no `release/`) | Not listed as a version. Used only to compare with the next version; draft from it with **Or pick the branch yourself**. |
+| `icrm_release_10_9_0_18122025_bkp1` or any other name | Not a release branch. Can be picked by hand too. |
+
+- **The date is the end of the branch name**, read as day, month, year: `18122025` is 18 December 2025, `140924` is
+  14 September 2024. It is not taken from Git, Bitbucket or Jira.
+- It fills in the **Release date** of the draft. Change it before **Publish**, or later with **Edit release**, if the
+  release went live on another day. The published date no longer follows the branch.
+- A date that doesn't exist (`32132025`) is left empty. Don't write the month first: `10082025` is read as 10 August.
+- Versions are ordered by their number, not by this date.
+
+### Adding changes from a CSV file
+
+On Release Notes: **Edit release → Add changes from CSV**. **CSV format** beside it has a sample to download.
+
+| Column | What to write |
+|---|---|
+| **Title** | Required. What changed. |
+| **Category** | New, Improved, Fixed or Security. Empty: guessed from the title. |
+| **Jira ID** | e.g. CT-401. Optional. |
+| **Description** | Optional, up to 2,000 characters. |
+
+The first row holds the column names; then one change per row. In Excel, save as **CSV UTF-8**. The changes arrive as
+**Drafts**; a file with a Version column must be for the same version.
 
 ### Export
 
@@ -226,9 +264,13 @@ On Release Notes, the version → **Email / download** (admins). It opens in a n
 | Field | How it works |
 |---|---|
 | **To**, **Cc** | Pick from the client's **saved addresses** (the **+** opens them: add several, remove), or type any address and press Enter. Each product or client has its own list. |
-| **Message** | The text of the email. A line naming the attached document is added below it when the email is sent. The **+** opens **saved messages** (shared by all products): use, add, edit, delete. |
-| **📎 Attach files** | Up to 5 files, 15 MB together (pdf, Word, Excel, PowerPoint, CSV, text, images, zip). |
-| **Send** / **Download** | Sends the approved changes as a Word document, or downloads it. The document has no links. |
+| **Logo** | The **+** opens your logos: click one to show it at the top of this email, or add and remove logos (PNG, JPG or GIF, up to 1 MB; shared by all products). Then choose its **Position**: Left, Center or Right. The **×** beside it takes it off. |
+| **Message** | The text of the email; nothing is added to it. The **+** opens **saved messages** (shared by all products): use, add, edit, delete. |
+| **Attachments** | **Attach release notes** adds the approved changes as a Word document. **Attach files** adds up to 5 of your own files, 15 MB together (pdf, Word, Excel, PowerPoint, CSV, text, images, zip). Nothing is attached unless you attach it. |
+| **Preview email** | Shows the email exactly as it will be sent: From, To, Cc, subject, message, and what you attached, with the text of the release notes document if you attached it. **Back to edit** to change something, or **Send**. Nothing is sent before that. |
+| **Download Word document** | Downloads the release notes document: the approved changes, without links. |
+
+![Preview email](images/user-guide/15-email-preview.png)
 
 The notes sent are exactly the selected client's version. Every e-mail is recorded in the audit log.
 
@@ -236,8 +278,11 @@ The notes sent are exactly the selected client's version. Every e-mail is record
 
 Each product and client has its own address, `…/public/release-notes/<key>`:
 
-- Opens **without sign-in**, shows every version of that product or client, **without Jira numbers**.
+- Opens **without sign-in**, shows the **approved** changes of that product or client, **without Jira numbers**. A version
+  appears once at least one of its changes is approved.
 - One client's link never shows another client's notes.
+- The page has a search box, the latest version and the robot (**✦ Ask**), which answers from those release notes only.
+  Click **Release notes** at the top to hide or show the title section and filters.
 - **Copy public link** on Release Notes, or **Settings → Products → Copy**. **New link** replaces it; the old one
   stops working (use it if a link was sent to the wrong person).
 
@@ -262,17 +307,41 @@ Click the suggestion buttons instead of typing. Anything outside the app gets "I
 answers only for Jira viewers and admins.
 
 - **Hide robot** (in the chat) puts it away for you; **✦ Ask** still opens the chat, where **Show robot** brings it back.
-- A super admin turns it off for everyone in **Settings → Menu → Robot assistant**.
+- An admin turns it off for everyone in **Settings → Menu → Robot assistant**.
 
 ## 15. Settings (super admins)
 
 | Tab | What it's for |
 |---|---|
-| **Users & access** | Choose the role (super admin, admin, Jira viewer or user); enable or disable an account (accounts are never deleted). |
-| **Audit log** | Who signed in, published, edited, deleted, e-mailed or changed settings, and when. Download as CSV. |
+| **Users & access** | Choose the role (super admin, admin, Jira viewer or user); choose which products, clients and Jira projects a user or Jira viewer sees, and which menus and Settings tabs an admin opens; enable or disable an account (accounts are never deleted). |
+| **Audit log** | Who signed in, published, edited, deleted, e-mailed or changed settings, and when. Download as CSV. For admins too. |
 | **Products** | Products and clients, their repositories, public links, and each client's Jira rules. |
-| **Integrations** | Jira, Bitbucket and GitHub connection (tokens shown masked), **Refresh and test connections**, and what the screens show (branches, Jira projects). |
-| **Menu** | Turn pages and the robot on or off for everyone. |
+| **Integrations** | Jira, Bitbucket and GitHub connection (tokens shown masked), **Refresh and test connections**, and what the screens show (branches, Jira projects, Jira fix versions). |
+| **Menu** | Turn pages and the robot on or off for everyone. For admins too. |
+| **Email logos** | The logos for release notes emails: **Choose a picture**, name it, **Save logo**; **Remove** takes one away. Shared by all products. For admins too. |
+| **Server settings** | The settings kept on the server, with the value in use and what each does. Read only; passwords and tokens are never shown. For admins too. |
+
+### Who sees what
+
+![Settings → Users & access → Configure](images/user-guide/14-user-access.png)
+
+For an admin, **Configure** lists the menus and Settings tabs: tick what this admin needs, then **Save access**. The admin sees it after refreshing the page. With Users & access an admin manages users and Jira viewers, never admins; Integrations leaves out the connection keys. Super admins always have everything.
+
+For a user or Jira viewer, click **Configure** under **Can see**:
+
+- **Tick a product or client**, or **All products and clients** (today's; tick ones added later too).
+- **Jira projects:** choose **All** or only some, e.g. **CT** in the Citi row: only CT changes and tickets show. Clicking
+  a project ticks its row too; clicking off the last one goes back to **All**.
+- **What they will see** says the result of each row. Then **Save access**.
+- **Shared (all clients)** under a product is every client's changes. For someone who may see only Citi and Rona, tick
+  those two and leave **Shared** unticked: their menu then lists only Citi and Rona.
+- A project that isn't listed is added in **Integrations → Jira projects**.
+
+### Jira fix versions (optional)
+
+**Integrations → Jira fix versions** limits the **Jira Tickets** page to tickets with those fix versions in Jira, for
+everyone and every product and client. Empty (**All fix versions**) is the usual setting: a release's tickets come from
+its release branch, not from the fix version. It doesn't change the Dashboard or the release notes.
 
 ### Products and clients
 
@@ -284,6 +353,8 @@ answers only for Jira viewers and admins.
    (`owner/name`) → **Add repository**. Without its own, a client uses the product's (**Shared**).
 4. **Which Jira issues are the client's** (if it shares the product's branch): whole Jira projects (e.g. CT),
    **Source Client** values, or single issues. Without rules, every issue on the branch is the client's.
+   A ticket added under **Single issues** belongs to that client and leaves the product's other clients: with the whole project CS on PB, add Citi's two CS tickets to Citi, and PB gets the rest. If both need it, add it to both.
+   For many tickets, use **Import from Excel**: download the sample, fill its **Jira ID** column, one ID per row. Each ID is checked in Jira; the ones found are added, and the others are listed with their row and the reason.
 
 ### Menu
 
@@ -306,7 +377,8 @@ stands in the corner.
 | I changed a ticket in Jira and the page still shows the old status. | **Clear cache & refresh** (Dashboard, Jira Tickets). Otherwise it updates within 5 minutes. |
 | A new commit's ticket isn't in the release notes yet. | It is added the next time the release notes are viewed (at most every 5 minutes), if its key is first in the commit message. |
 | A client sees another client's ticket. | Add Jira rules to the client (Settings → Products → the client's card). |
-| A page or the robot is missing. | A super admin turned it off (Settings → Menu), or your account has no Jira access (Settings → Users & access). |
+| "No product or client is assigned to your account yet." | A super admin has to choose what you see: Settings → Users & access → Can see → Configure. |
+| A page or the robot is missing. | An admin turned it off (Settings → Menu), or it isn't turned on for your account (Settings → Users & access). |
 | "Incorrect email or password". | Check the e-mail; after 5 tries wait 15 minutes; use **Forgot password?**, or ask an admin. |
 | Jira or Bitbucket "not connected". | A super admin: Settings → Integrations → **Refresh and test connections**; a token may have expired. |
 | Publishing says the version exists. | Edit it on Release Notes, or delete it there and publish again. |

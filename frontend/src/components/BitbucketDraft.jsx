@@ -6,7 +6,7 @@ import { draftFromBitbucket, findReleaseBranches, getBitbucketVersions } from '.
 function versionLabel(v) {
   const compared = [...new Set(v.repositories.map((r) => r.previousVersion).filter(Boolean))];
   return `${v.version}${v.date ? ` (${v.date})` : ''}${compared.length ? `, changes since ${compared.join(' / ')}` : ''}${
-    v.published ? ' (already published)' : ''
+    v.published ? ' (already published)' : ' (not published)'
   }`;
 }
 
@@ -63,6 +63,12 @@ function VersionPicker({ versions, onDraft }) {
       {selected?.published && (
         <p className="cell-sub">
           This version is already published. Delete it on the Release Notes page first if you want to replace it.
+        </p>
+      )}
+      {selected?.hidden && (
+        <p className="cell-sub">
+          This version is hidden because its release branch was removed; its earlier notes are kept. Add the branch back on
+          the Repositories page to show them again. Publishing a new draft replaces them (super admins only).
         </p>
       )}
       {error && (

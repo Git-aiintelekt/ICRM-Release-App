@@ -1,4 +1,5 @@
 from types import SimpleNamespace
+from unittest import mock
 
 from django.test import SimpleTestCase
 
@@ -20,11 +21,19 @@ JIRA = {"CT-1": {"key": "CT-1", "summary": "Export to Excel", "status": "Done", 
 
 
 def bot(jira_access=True):
-    user = SimpleNamespace(is_admin=False, can_view_jira=jira_access)
+    user = SimpleNamespace(is_admin=False, id=7, can_view_jira=jira_access)
     return Assistant(SimpleNamespace(label="iCRM – Citi"), user, releases=RELEASES, counts=COUNTS, jira=JIRA.get)
 
 
 class AppAssistantTests(SimpleTestCase):
+    def setUp(self):
+        self.access = mock.patch("releases.access.for_user", return_value=None).start()
+        self.addCleanup(mock.patch.stopall)
+
+    def test_a_ticket_outside_the_assigned_notes_is_not_looked_up(self):
+        self.access.return_value = {1: []}
+        self.assertIn("isn't in the release notes", bot().answer("IBP-999")["text"])
+
     def test_help(self):
         reply = bot().answer("help")
         self.assertIn("iCRM – Citi", reply["text"])

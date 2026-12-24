@@ -22,5 +22,11 @@ const rulesUrl = (id) => `/api/integrations/products/${id}/jira-rules`;
 export const getJiraRules = (id) => apiFetch(rulesUrl(id));
 export const addJiraRules = (id, kind, values, text) =>
   apiFetch(rulesUrl(id), { method: 'POST', json: { kind, values, ...(text ? { text } : {}) } });
+// An Excel or CSV file with a column of Jira IDs. Resolves to { added, notAdded: [{ row, value, reason }] } and the rules.
+export function importJiraIssues(id, file) {
+  const body = new FormData();
+  body.append('file', file);
+  return apiFetch(`${rulesUrl(id)}/import`, { method: 'POST', body });
+}
 export const removeJiraRule = (id, ruleId) => apiFetch(`${rulesUrl(id)}/${ruleId}`, { method: 'DELETE' });
 export const removeAllJiraIssues = (id) => apiFetch(`${rulesUrl(id)}/0?kind=issue`, { method: 'DELETE' });

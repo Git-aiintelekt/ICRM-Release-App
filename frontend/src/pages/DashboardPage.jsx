@@ -2,7 +2,7 @@ import { useRef, useState } from 'react';
 import { IntroText, PageIntro } from '../components/PageIntro';
 import { ApiState, NotConfigured } from '../components/IntegrationUI';
 import { SkeletonCards } from '../components/Spinner';
-import { formatDateTime, formatNumber, serviceHealth, useApi } from '../lib/integrationData';
+import { formatDateTime, formatNumber, useApi } from '../lib/integrationData';
 import { useProduct } from '../context/ProductContext';
 import ClearCacheButton from '../components/ClearCacheButton';
 import { Link } from '../lib/router';
@@ -139,6 +139,52 @@ function ReleaseBreakdown({ row, jiraUrl }) {
   );
 }
 
+// 100 only when all are done: 199 of 200 is 99%.
+const donePercent = (group) => Math.floor((group.done / group.total) * 100);
+
+function SummaryLine({ label, group, text }) {
+  const percent = group.total ? donePercent(group) : 0;
+  return (
+    <li>
+      <strong className="dash-summary-label">{label}</strong>
+      <span className="dash-summary-text">{text}</span>
+      <span className="dash-bar-track" aria-hidden="true">
+        <span className="dash-bar-fill tone-done" style={{ width: `${percent}%` }} />
+      </span>
+      <span className="dash-summary-percent">{group.total ? `${percent}%` : '—'}</span>
+    </li>
+  );
+}
+
+// The last two lines: how far the selected release is, in words.
+function ReleaseSummary({ row }) {
+  const { issues, bugs } = row;
+  const count = (n, one) => `${formatNumber(n)} ${n === 1 ? one : `${one}s`}`;
+  const left = (n) => (n ? `${formatNumber(n)} still open` : 'none left open');
+  return (
+    <ul className="dash-summary" aria-label={`Summary of ${row.version}`}>
+      <SummaryLine
+        label="Release progress"
+        group={issues}
+        text={
+          issues.total
+            ? `${formatNumber(issues.done)} of ${count(issues.total, 'ticket')} in ${row.version} finished, ${left(issues.open)}.`
+            : `No tickets in ${row.version} yet.`
+        }
+      />
+      <SummaryLine
+        label="Bug fixes"
+        group={bugs}
+        text={
+          bugs.total
+            ? `${formatNumber(bugs.done)} of ${count(bugs.total, 'bug')} in ${row.version} fixed or closed, ${left(bugs.total - bugs.done)}.`
+            : `No bugs in ${row.version}.`
+        }
+      />
+    </ul>
+  );
+}
+
 function ReleasePicker({ rows, row, onPick }) {
   return (
     <label className="field dashboard-release-picker">
@@ -188,6 +234,7 @@ function ReleaseTickets({ row, jiraUrl }) {
           published.
         </p>
       )}
+      <ReleaseSummary row={row} />
     </>
   );
 }
@@ -227,18 +274,15 @@ function ReleaseBranchTable({ rows }) {
   );
 }
 
-// How many releases are published, the newest one's open work, and how many integrations are connected.
+// How many releases are published, and the newest one's open work.
 function dashboardStats(data) {
   const rows = data.releaseBranches?.data ?? [];
   const latest = rows[0];
-  const services = [data.status.jira, data.status.bitbucket, ...(data.status.github?.used ? [data.status.github] : [])];
-  const connected = services.filter((s) => serviceHealth(s).healthy).length;
   return [
     { label: 'Releases', value: formatNumber(rows.length), sub: 'published' },
     latest
       ? { label: 'Latest', value: latest.version, sub: `${formatNumber(latest.issues.open)} open tickets` }
       : { label: 'Latest', value: '—', sub: 'none published yet' },
-    { label: 'Integrations', value: `${connected} / ${services.length}`, sub: 'connected' },
   ];
 }
 

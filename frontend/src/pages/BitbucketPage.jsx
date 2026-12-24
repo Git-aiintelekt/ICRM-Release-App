@@ -7,6 +7,7 @@ import { useProduct } from '../context/ProductContext';
 import { formatDateTime, formatNumber, useApi } from '../lib/integrationData';
 import { Link } from '../lib/router';
 import { getBranches, getIntegrationStatus, getRepositories } from '../services/integrationsService';
+import { canOpen } from '../lib/areas';
 
 function RepositoryCard({ repo, selected, onSelect }) {
   if (repo.error) {
@@ -78,7 +79,7 @@ function Branches({ slug, status, onScopeChange }) {
           {branches.data?.scopeBranches?.length > 0 &&
             ` · only the ones added in Settings → Integrations (${branches.data.scopeBranches.length})`}
         </p>
-        {user?.isSuperAdmin && status && (
+        {canOpen(user, 'integrations') && status && (
           <button type="button" className="button button-secondary" onClick={() => setManaging((open) => !open)} aria-expanded={managing}>
             {managing ? 'Done' : 'Add / remove branches'}
           </button>
@@ -182,7 +183,8 @@ function BitbucketPage() {
   const repos = useApi(() => getRepositories(), []);
   const { user } = useAuth();
   const { product } = useProduct();
-  const status = useApi(() => (user?.isSuperAdmin ? getIntegrationStatus() : Promise.resolve(null)), [user?.isSuperAdmin]);
+  const manages = canOpen(user, 'integrations');
+  const status = useApi(() => (manages ? getIntegrationStatus() : Promise.resolve(null)), [manages]);
   const [selected, setSelected] = useState(null);
   const [managing, setManaging] = useState(false);
   const listed = repos.data?.repositories ?? [];
@@ -204,7 +206,7 @@ function BitbucketPage() {
         <div className="section-head repo-head">
           <h2>Linked repositories</h2>
           <p className="settings-hint">{repos.data?.workspace && `Bitbucket workspace: ${repos.data.workspace}`}</p>
-          {user?.isSuperAdmin && status.data && (
+          {manages && status.data && (
             <button type="button" className="button button-secondary" onClick={() => setManaging((open) => !open)} aria-expanded={managing}>
               {managing ? 'Done' : 'Add / remove repositories'}
             </button>
@@ -223,7 +225,7 @@ function BitbucketPage() {
             {data.repositories.length === 0 && (
               <p className="status-text">
                 No repositories are linked to {product?.label ?? 'this product'} yet.
-                {user?.isSuperAdmin ? ' Use Add / remove repositories above.' : ' A super admin can add them.'}
+                {manages ? ' Use Add / remove repositories above.' : ' A super admin can add them.'}
               </p>
             )}
             <div className="repo-grid">

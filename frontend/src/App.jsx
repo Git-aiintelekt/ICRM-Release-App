@@ -6,8 +6,10 @@ import TopMenu from './components/TopMenu';
 import { useWideScreen } from './lib/useWideScreen';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { ProductProvider, useProduct } from './context/ProductContext';
-import { isPublicPath, isTurnedOff } from './lib/navigation';
+import { canOpen } from './lib/areas';
+import { isPublicPath, isTurnedOff, mayOpen, publicKeyOf } from './lib/navigation';
 import { Link, useLocation } from './lib/router';
+import { usePublicInfo } from './lib/usePublicInfo';
 import ChangePasswordPage from './pages/ChangePasswordPage';
 import LoginPage from './pages/LoginPage';
 import ReleasesPage from './pages/ReleasesPage';
@@ -28,9 +30,7 @@ const SensitivePage = lazy(() => import('./pages/SensitivePage'));
 const SettingsPage = lazy(() => import('./pages/SettingsPage'));
 const AssistantChat = lazy(() => import('./components/AssistantChat'));
 
-const canViewJira = (user) => user.canViewJira;
 const isAdmin = (user) => user.isAdmin;
-const isSuperAdmin = (user) => user.isSuperAdmin;
 
 function Gated({ allowed, path, title, children }) {
   return (
@@ -66,13 +66,13 @@ function CurrentPage({ pathname, search }) {
         <section className="page-hero">
           <h1>This page is turned off</h1>
           <p className="page-lede">
-            An admin turned it off for everyone.{user.isSuperAdmin ? ' Turn it back on in Settings → Menu.' : ''}
+            An admin turned it off for everyone.{canOpen(user, 'menu') ? ' Turn it back on in Settings → Menu.' : ''}
           </p>
           <div className="hero-actions">
             <Link to="/" className="button button-primary">
               Go to Release Notes
             </Link>
-            {user.isSuperAdmin && (
+            {canOpen(user, 'menu') && (
               <Link to="/settings#menu" className="button button-secondary">
                 Settings → Menu
               </Link>
@@ -94,31 +94,31 @@ function CurrentPage({ pathname, search }) {
       return <ImportExportPage />;
     case '/dashboard':
       return (
-        <Gated allowed={canViewJira} path="/dashboard" title="Jira access required">
+        <Gated allowed={mayOpen('/dashboard')} path="/dashboard" title="Jira access required">
           <DashboardPage />
         </Gated>
       );
     case '/jira':
       return (
-        <Gated allowed={canViewJira} path="/jira" title="Jira access required">
+        <Gated allowed={mayOpen('/jira')} path="/jira" title="Jira access required">
           <JiraPage search={search} />
         </Gated>
       );
     case '/bitbucket':
       return (
-        <Gated allowed={canViewJira} path="/bitbucket" title="Jira access required">
+        <Gated allowed={mayOpen('/bitbucket')} path="/bitbucket" title="Jira access required">
           <BitbucketPage />
         </Gated>
       );
     case '/commits':
       return (
-        <Gated allowed={canViewJira} path="/commits" title="Jira access required">
+        <Gated allowed={mayOpen('/commits')} path="/commits" title="Jira access required">
           <CommitsPage search={search} />
         </Gated>
       );
     case '/audit':
       return (
-        <Gated allowed={isSuperAdmin} path="/audit" title="Super admin access required">
+        <Gated allowed={mayOpen('/audit')} path="/audit" title="Admin access required">
           <AuditLogPage />
         </Gated>
       );
@@ -136,7 +136,7 @@ function CurrentPage({ pathname, search }) {
       );
     case '/settings':
       return (
-        <Gated allowed={isSuperAdmin} path="/settings" title="Super admin access required">
+        <Gated allowed={mayOpen('/settings')} path="/settings" title="Admin access required">
           <SettingsPage />
         </Gated>
       );
@@ -152,6 +152,7 @@ function Shell({ pathname, search }) {
   const { product } = useProduct();
   const wide = useWideScreen();
   const publicPage = isPublicPath(pathname);
+  const publicInfo = usePublicInfo(publicKeyOf(pathname), publicPage);
   const showMenu = Boolean(user && !user.mustChangePassword && !publicPage);
   return (
     <>
@@ -170,10 +171,10 @@ function Shell({ pathname, search }) {
         </Suspense>
       </main>
       {showMenu && <footer className="site-footer">Release Manager</footer>}
-      {/* The robot assistant: signed-in pages only, unless an admin turned it off (Settings → Menu). */}
-      {showMenu && !user.hiddenMenus?.includes('robot') && (
+      {/* The robot assistant, unless an admin turned it off (Settings → Menu). On the public page it knows only that page. */}
+      {(publicPage ? publicInfo?.robot : showMenu && !user.hiddenMenus?.includes('robot')) && (
         <Suspense fallback={null}>
-          <AssistantChat />
+          <AssistantChat key={publicPage ? 'public' : 'app'} publicPath={publicPage ? pathname : null} publicLabel={publicInfo?.label} />
         </Suspense>
       )}
     </>

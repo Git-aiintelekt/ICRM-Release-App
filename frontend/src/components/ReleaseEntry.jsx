@@ -107,7 +107,7 @@ export function MoreInJira({ item, link }) {
   );
 }
 
-function ReleaseItemRow({ item, canEdit, onEdit, onDelete, onApprove, busy }) {
+function ReleaseItemRow({ item, canEdit, canApprove, onEdit, onDelete, onApprove, busy }) {
   return (
     <li className="note-item">
       <span className={`note-label note-label-${item.category.toLowerCase()}`}>
@@ -138,20 +138,22 @@ function ReleaseItemRow({ item, canEdit, onEdit, onDelete, onApprove, busy }) {
               <span className={item.approved ? 'approval-badge approval-approved' : 'approval-badge'}>
                 {item.approved ? 'Approved' : 'Draft'}
               </span>
-              <button
-                type="button"
-                className={item.approved ? 'edit-chip' : 'edit-chip edit-chip-approve'}
-                onClick={onApprove}
-                disabled={busy}
-                aria-label={`${item.approved ? 'Move back to draft' : 'Approve'}: ${item.title}`}
-                title={
-                  item.approved
-                    ? 'Take this change out of the Word document again'
-                    : 'Put this change in the Word document that is downloaded or emailed'
-                }
-              >
-                {item.approved ? 'Move to draft' : 'Approve'}
-              </button>
+              {canApprove && (
+                <button
+                  type="button"
+                  className={item.approved ? 'edit-chip' : 'edit-chip edit-chip-approve'}
+                  onClick={onApprove}
+                  disabled={busy}
+                  aria-label={`${item.approved ? 'Move back to draft' : 'Approve'}: ${item.title}`}
+                  title={
+                    item.approved
+                      ? 'Take this change out of the Word document again'
+                      : 'Put this change in the Word document that is downloaded or emailed'
+                  }
+                >
+                  {item.approved ? 'Move to draft' : 'Approve'}
+                </button>
+              )}
               <button type="button" className="edit-chip" onClick={onEdit} disabled={busy} aria-label={`Edit ${item.title}`}>
                 Edit
               </button>
@@ -177,7 +179,7 @@ function ReleaseItemRow({ item, canEdit, onEdit, onDelete, onApprove, busy }) {
   );
 }
 
-function CategorySection({ category, items, forceExpanded, canEdit, editingItemId, setEditingItemId, releaseId, onSaved }) {
+function CategorySection({ category, items, forceExpanded, canEdit, canApprove, editingItemId, setEditingItemId, releaseId, onSaved }) {
   const [expanded, setExpanded] = useState(false);
   const [busy, setBusy] = useState(false); // one save at a time: each answer is the whole release
   const [error, setError] = useState(null);
@@ -226,6 +228,7 @@ function CategorySection({ category, items, forceExpanded, canEdit, editingItemI
               key={item.id}
               item={item}
               canEdit={canEdit}
+              canApprove={canApprove}
               busy={busy}
               onApprove={() => save(() => approveItem(item.id, !item.approved))}
               onEdit={() => setEditingItemId(item.id)}
@@ -243,7 +246,7 @@ function CategorySection({ category, items, forceExpanded, canEdit, editingItemI
   );
 }
 
-// Admins: approves every draft of the version at once.
+// Super admins: approves every draft of the version at once.
 function ApproveAllButton({ release, onSaved, onError }) {
   const [busy, setBusy] = useState(false);
   const drafts = release.items.filter((item) => !item.approved).length;
@@ -270,7 +273,7 @@ function ApproveAllButton({ release, onSaved, onError }) {
       className="button button-primary"
       onClick={approveAll}
       disabled={busy}
-      title="Drafts are left out of the download and the email"
+      title="Drafts are left out of the public page, the download and the email"
     >
       {busy ? 'Approving…' : `Approve all (${drafts})`}
     </button>
@@ -284,7 +287,7 @@ function releaseWhen(release) {
   return `Released on ${formatReleaseDate(release.releaseDate)}`;
 }
 
-function ReleaseEntry({ release, items, filtering, canEdit, canDelete = false, onChange, onDeleted }) {
+function ReleaseEntry({ release, items, filtering, canEdit, canApprove = false, canDelete = false, onChange, onDeleted }) {
   const anchor = versionAnchor(release.version);
   const upcoming = release.status === 'UPCOMING';
   const [editing, setEditing] = useState(false);
@@ -343,7 +346,7 @@ function ReleaseEntry({ release, items, filtering, canEdit, canDelete = false, o
         </p>
         {canEdit && (
           <span className="release-actions">
-            <ApproveAllButton release={release} onSaved={onChange} onError={setApproveError} />
+            {canApprove && <ApproveAllButton release={release} onSaved={onChange} onError={setApproveError} />}
             <a
               className="button button-secondary"
               href={`/email?release=${release.id}${product ? `&product=${product.id}` : ''}`}
@@ -419,7 +422,8 @@ function ReleaseEntry({ release, items, filtering, canEdit, canDelete = false, o
       {editing ? (
         <section className="note-section">
           <h3 className="note-section-heading">Screenshot gallery</h3>
-          <ScreenshotManager releaseId={release.id} images={release.images} onSaved={onChange} label="Add to gallery" />
+          <p className="field-hint">Pictures and videos of the whole version, uploaded from your computer.</p>
+          <ScreenshotManager releaseId={release.id} images={release.images} onSaved={onChange} label="Upload to gallery" />
         </section>
       ) : (
         !filtering && <Screenshots images={release.images} />
@@ -434,6 +438,7 @@ function ReleaseEntry({ release, items, filtering, canEdit, canDelete = false, o
             items={categoryItems}
             forceExpanded={filtering || editing}
             canEdit={canEdit}
+            canApprove={canApprove}
             editingItemId={editingItemId}
             setEditingItemId={setEditingItemId}
             releaseId={release.id}

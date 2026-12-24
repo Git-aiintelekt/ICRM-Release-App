@@ -77,12 +77,14 @@ values, or single issues.
 ## 6. Users, menu and robot
 
 - **Settings → Users & access:** who is super admin (`FULLADMIN`), who is admin (`RELEASE_ADMIN`, release notes only) and who may see Jira (`JIRA_VIEWER`).
+- **Can see → Configure** (users and Jira viewers): the products and clients each one sees, and only some Jira projects if
+  needed. Until this is done they see nothing.
 - **Settings → Menu:** pages not needed, and the **Robot assistant** switch.
 
-| Person (email) | Admin | Jira viewer |
-|---|---|---|
-| _(fill in)_ | | |
-| | | |
+| Person (email) | Admin | Jira viewer | Can see (products, clients, Jira projects) |
+|---|---|---|---|
+| _(fill in)_ | | | _(e.g. C360 – Citi: CT)_ |
+| | | | |
 
 ## 7. Check
 

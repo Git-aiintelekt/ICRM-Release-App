@@ -16,9 +16,10 @@ from datetime import date
 from django.conf import settings
 
 from releases.models import Category, Product, ReleaseItem, ReleaseVersion
+from releases.services.latest import refresh_latest
 from releases.services.release_categorizer import categorize
 
-from . import bitbucket_client, cache, client_rules, repos
+from . import bitbucket_client, cache, client_rules, repos, scope
 from .bitbucket_client import MAX_COMMIT_PAGES, extract_jira_keys
 from .http import BadQuery
 from .jira_client import ISSUE_KEY_RE, JiraClient
@@ -155,6 +156,7 @@ def link_branches(product, version: str, branches: list[dict], user) -> list[str
                                                             defaults={"added_by": user})
         if created:
             added.append(f"{slug}:{name}")
+            show_versions_of(slug, name)  # the branch is back for every product that shares the repository
     if added:
         cache.invalidate()
     return added
@@ -175,6 +177,50 @@ def unlink_version(product, version: str) -> list[str]:
     return [f"{r.repository}:{r.value}" for r in rows]
 
 
+def _releases_of(slug: str, name: str) -> list[ReleaseVersion]:
+    """The published releases built from this release/ branch: that version, in the products with this repository."""
+    branch = parse_branch(name)
+    if not branch or not branch["release"]:
+        return []
+    found = ReleaseVersion.objects.filter(version=branch["version"]).select_related("product__parent")
+    return [r for r in found if slug in release_repositories(r.product)]
+
+
+def same_version_rows(product, row) -> list[IntegrationScope]:
+    """The other linked release/ branches of the version of `row` (a BRANCH row) in the product's repositories: a version
+    built from several repositories is removed from all of them at once."""
+    branch, slugs = parse_branch(row.value), release_repositories(product)
+    if not branch or not branch["release"] or row.repository not in slugs:
+        return []
+    return [r for r in IntegrationScope.objects.filter(kind=BRANCH, repository__in=slugs)
+            if r.pk != row.pk and (b := parse_branch(r.value)) and b["release"] and b["version"] == branch["version"]]
+
+
+def hide_versions_of(slug: str, name: str, user) -> list[str]:
+    """An admin removed this branch: hide its version (the notes are kept) in every product that has no other
+    release/ branch of that version linked. Returns the releases hidden."""
+    linked = scope.current()["branches"]
+    hidden = []
+    for release in _releases_of(slug, name):
+        if any((b := parse_branch(other)) and b["release"] and b["version"] == release.version
+               for repository in release_repositories(release.product) for other in linked.get(repository, [])):
+            continue
+        scope.hide_version(release.product_id, release.version, f"{slug}:{name}", user)
+        refresh_latest(release.product)
+        hidden.append(str(release))
+    return hidden
+
+
+def show_versions_of(slug: str, name: str) -> list[str]:
+    """The branch is linked (again): show the versions hidden when it was removed. Returns the releases shown."""
+    shown = []
+    for release in _releases_of(slug, name):
+        if scope.show_version(release.product_id, release.version):
+            refresh_latest(release.product)
+            shown.append(str(release))
+    return shown
+
+
 def versions(product) -> list[dict]:
     """The versions that have a release/ branch in the product's repositories, newest first, with what each one is
     compared against."""
@@ -192,7 +238,9 @@ def versions(product) -> list[dict]:
                                           "previousBranch": previous["branch"] if previous else None,
                                           "previousVersion": previous["version"] if previous else None})
     existing = set(ReleaseVersion.objects.filter(product_id=product.id).values_list("version", flat=True))
-    return [{**v, "date": v["date"].isoformat() if v["date"] else None, "published": v["version"] in existing}
+    hidden = scope.hidden_versions(product.id) & existing
+    return [{**v, "date": v["date"].isoformat() if v["date"] else None,
+             "published": v["version"] in existing - hidden, "hidden": v["version"] in hidden}
             for _, v in sorted(found.items(), reverse=True)]
 
 
@@ -384,7 +432,8 @@ def chosen_entry(product, version: str, chosen: list[dict]) -> dict:
     if wrong:
         raise BadQuery(f"{', '.join(wrong)} is not a repository of {product.label}.")
     guess = next((g for g in (guess_branch(c["branch"]) for c in chosen) if g), None)
-    published = ReleaseVersion.objects.filter(product_id=product.id, version=version).exists()
+    published = ReleaseVersion.objects.filter(product_id=product.id, version=version).exists() \
+        and version not in scope.hidden_versions(product.id)
     return {"version": version, "date": guess["date"].isoformat() if guess and guess["date"] else None,
             "published": published,
             "repositories": [{"repository": c["repository"], "branch": c["branch"],

@@ -8,6 +8,7 @@ import { Link, navigate } from '../lib/router';
 import AiButton from '../components/AiButton';
 import { writeReleaseSummary } from '../services/aiService';
 import { parseReleaseDocument, publishRelease } from '../services/adminReleaseService';
+import { canOpen } from '../lib/areas';
 
 // Uploading a Word document or CSV file is hidden: set to true to bring back the drop zone, its format guide and the
 // sample files. Release notes are drafted from a release branch.
@@ -274,14 +275,14 @@ function UploadPage() {
     return <p className="status-text page">Checking your access…</p>;
   }
 
-  if (!user.isAdmin) {
+  if (!canOpen(user, 'import')) {
     return (
       <div className="page">
         <div className="notice-card">
-          <h1>Admin access required</h1>
+          <h1>Access required</h1>
           <p>
             You are signed in as <strong>{user.email ?? user.username}</strong>, but creating release notes needs
-            the admin role. Ask a super admin to give it to you.
+            the Import / Export page. Ask a super admin to give it to you.
           </p>
           <Link to="/" className="button button-secondary">
             Back to release notes
@@ -384,7 +385,7 @@ function UploadPage() {
             </strong>{' '}
             is published
             {published.status === 'UPCOMING' ? ' as coming soon' : ''} with {published.items.length} changes, all
-            in draft: approve them on Release Notes before you download or email them.
+            in draft: a super admin approves them on Release Notes to put them on the public page, in the download and in the email.
             {published.items.some((item) => item.sensitive?.length > 0) &&
               ` ${published.items.filter((item) => item.sensitive?.length > 0).length} may hold sensitive information and stay hidden until you check them there.`}
           </p>
@@ -577,7 +578,7 @@ function UploadPage() {
             <ImageStrip
               images={draft.images}
               label="Release screenshots"
-              addLabel="Add to gallery"
+              addLabel="Upload to gallery"
               onChange={(images) => updateDraft({ images })}
             />
           </fieldset>

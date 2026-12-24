@@ -7941,3 +7941,42 @@ body:has(.side-menu.collapsed) .robot {
   max-height: 320px;
   overflow: auto;
 }
+
+/* What the Refresh button on Release Notes did. */
+.releases-refreshed {
+  margin: 0 0 10px;
+}
+
+/* ---------- The robot, Search and Ask at the bottom of the menu: a lower strip, so the menu above gets the height ---------- */
+
+@media (min-width: 1000px) {
+  .side-menu.with-robot:not(.collapsed) .side-menu-foot {
+    min-height: 0;
+    padding: 5px 10px 5px 70px;
+  }
+
+  .side-menu:not(.collapsed) .side-menu-foot .header-tools {
+    gap: 5px;
+  }
+
+  .side-menu:not(.collapsed) .side-menu-foot .header-search,
+  .side-menu:not(.collapsed) .side-menu-foot .header-ai {
+    height: 27px;
+  }
+
+  body:has(.side-menu:not(.collapsed)) .robot {
+    bottom: 2px;
+    width: 50px;
+    height: 62px;
+  }
+}
+
+@media (min-width: 1000px) and (max-height: 640px) {
+  .side-menu:not(.collapsed) .side-menu-scroll nav {
+    min-height: calc(var(--rows) * 27px);
+  }
+
+  .side-menu:not(.collapsed) .side-menu-scroll nav li {
+    min-height: 27px;
+  }
+}

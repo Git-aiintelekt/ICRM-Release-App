@@ -89,6 +89,7 @@ api = [
     path("integrations/cache/clear", integrations_api.clear_cache),
     path("integrations/credentials", integrations_api.credentials_settings),
     path("integrations/credentials/reveal", integrations_api.credential_reveal),
+    path("integrations/release-notes/refresh", integrations_api.refresh_release_notes),
     path("integrations/release-notes/versions", integrations_api.release_versions),
     path("integrations/release-notes/draft", integrations_api.release_draft),
     path("integrations/release-notes/branches", integrations_api.release_branch_search),

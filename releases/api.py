@@ -78,7 +78,7 @@ HIDDEN_VERSION = ("{product} version {version} is hidden because its release bra
 def list_releases(request):
     """Changes with unchecked sensitive information are left out; ?hidden=1 includes them, marked, for admins."""
     product = products.from_request(request)
-    release_sync.sync_in_background(product)  # new Jira issues on the release branches show on the next view
+    release_sync.sync_in_background(product)  # new changes on the release branches show on the next view
     include = request.query_params.get("hidden") == "1" and bool(getattr(request.user, "is_admin", False))
     return Response(access.limit_releases(all_releases_json(product, include_hidden=include),
                                           access.projects_for(request.user, product)))
@@ -361,6 +361,8 @@ class PublishSerializer(serializers.Serializer):
     items = ParsedItemSerializer(many=True, min_length=1)
     # Drafted from Bitbucket: the version's release branches, which the integration screens are then limited to.
     branches = SourceBranchSerializer(many=True, required=False, default=list, max_length=20)
+    # Titles of drafted GitHub commits removed or renamed in the review: the branch sync mustn't add them back.
+    left_out = serializers.ListField(child=serializers.CharField(max_length=500), required=False, default=list, max_length=2000)
 
 
 @api_view(["POST"])
@@ -460,6 +462,8 @@ def publish(request):
                 next_order[parsed["category"]] += 1
                 _store_images(release, parsed.get("images", []), item, saved_files)
             _store_images(release, body["images"], None, saved_files)
+            for title in body["left_out"]:
+                release_sync.remember_removed(release, None, title)
 
             release.save()
             refresh_latest(product)
@@ -619,7 +623,7 @@ def item_detail(request, item_id):
     with transaction.atomic():
         if request.method == "DELETE":
             label = item.label
-            release_sync.remember_removed(release, item.jira_id)  # the sync from Bitbucket mustn't add it back
+            release_sync.remember_removed(release, item.jira_id, item.title)  # the branch sync mustn't add it back
             item.delete()  # its screenshots (and their files) go with it
             _edited(request, release, f"removed change {label}")
         else:
@@ -627,9 +631,12 @@ def item_detail(request, item_id):
             if body["category"] != item.category:
                 item.display_order = _next_order(release, body["category"])
             item.category = body["category"]
+            old_title = item.title
             item.title = body["title"].strip()
             item.description = _text(body.get("description"))
             new_jira_id = _text(body.get("jira_id"))
+            if not item.jira_id and (new_jira_id or old_title.strip().lower() != item.title.lower()):
+                release_sync.remember_removed(release, None, old_title)  # perhaps a commit's change: not added again
             if (item.jira_id or "").upper() != (new_jira_id or "").upper():
                 release_sync.remember_removed(release, item.jira_id)  # its old Jira issue is out of the release
             item.jira_id = new_jira_id

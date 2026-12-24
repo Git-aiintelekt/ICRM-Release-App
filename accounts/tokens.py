@@ -6,6 +6,7 @@ Sign-in token:  base64url({"sub": id, "exp": ts, "iat": ts, "jti": id}) . base64
                 A token without iat (issued by python-backend) counts as issued at 0.
 Reset token:    same shape, signed with a key derived for password resets (never valid as a sign-in token),
                 and carrying a fingerprint of the password hash, so it stops working once the password changes.
+Sign-up token:  same shape, its own key: says this email address was confirmed with the emailed code.
 """
 import base64
 import hashlib
@@ -33,6 +34,10 @@ def _session_key() -> bytes:
 
 def _reset_key() -> bytes:
     return hmac.new(_session_key(), b"password-reset", hashlib.sha256).digest()
+
+
+def _signup_key() -> bytes:
+    return hmac.new(_session_key(), b"sign-up", hashlib.sha256).digest()
 
 
 def _sign(payload: dict, key: bytes) -> str:
@@ -100,6 +105,20 @@ def revoke_all_tokens(user_id: int) -> None:
 
 def _fingerprint(user: AppUser) -> str:
     return hashlib.sha256(user.password.encode()).hexdigest()[:16]
+
+
+SIGNUP_TTL_SECONDS = 1800  # time to choose a password after the code
+
+
+def create_signup_token(email: str) -> str:
+    return _sign({"email": email, "exp": int(time.time()) + SIGNUP_TTL_SECONDS}, _signup_key())
+
+
+def read_signup_token(token: str) -> str | None:
+    """The confirmed email address, or None."""
+    data = _read(token, _signup_key())
+    email = data.get("email") if data else None
+    return email if isinstance(email, str) else None
 
 
 def create_reset_token(user: AppUser) -> str:

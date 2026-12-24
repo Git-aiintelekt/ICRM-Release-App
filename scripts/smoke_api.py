@@ -12,7 +12,7 @@ from django.db import transaction
 from django.test import Client, override_settings
 
 from accounts.models import AppUser
-from accounts.tokens import create_reset_token, create_token
+from accounts.tokens import create_reset_token, create_signup_token, create_token
 from releases.models import ReleaseVersion
 from releases.services.latest import version_key
 
@@ -57,12 +57,16 @@ try:
         check("health", anon.get("/api/health"), 200)
         check("auth options", anon.get("/api/auth/options"), 200)
         with override_settings(ALLOW_REGISTRATION=True, REGISTRATION_EMAIL_DOMAINS=["aiintelekt.com"]):
-            check("register outside the allowed domains -> 400", anon.post("/api/auth/register", {"email": "smoke.test@example.com", "password": "smoke-pass-1"}, content_type=J), 400)
+            check("register outside the allowed domains -> 400", anon.post("/api/auth/register/code", {"email": "smoke.test@example.com"}, content_type=J), 400)
         with override_settings(ALLOW_REGISTRATION=False):
-            check("register while sign-up is closed -> 403", anon.post("/api/auth/register", {"email": "smoke.test@example.com", "password": "smoke-pass-1"}, content_type=J), 403)
+            check("register while sign-up is closed -> 403", anon.post("/api/auth/register/code", {"email": "smoke.test@example.com"}, content_type=J), 403)
         with override_settings(ALLOW_REGISTRATION=True, REGISTRATION_EMAIL_DOMAINS=[]):
-            check("register new account", anon.post("/api/auth/register", {"email": "smoke.test@example.com", "password": "smoke-pass-1", "displayName": "Smoke"}, content_type=J), 201)
-            check("register duplicate -> 409", anon.post("/api/auth/register", {"email": "smoke.test@example.com", "password": "smoke-pass-1"}, content_type=J), 409)
+            # The emailed code itself is covered by the unit tests: no email is sent from here.
+            check("register with a wrong code -> 400", anon.post("/api/auth/register/verify", {"email": "smoke.test@example.com", "code": "000000"}, content_type=J), 400)
+            check("register without a confirmed email -> 400", anon.post("/api/auth/register", {"signupToken": "x.y", "password": "smoke-pass-1"}, content_type=J), 400)
+            confirmed = create_signup_token("smoke.test@example.com")
+            check("register new account", anon.post("/api/auth/register", {"signupToken": confirmed, "password": "smoke-pass-1", "displayName": "Smoke"}, content_type=J), 201)
+            check("register duplicate -> 409", anon.post("/api/auth/register", {"signupToken": confirmed, "password": "smoke-pass-1"}, content_type=J), 409)
         body = check("login new account", anon.post("/api/auth/login", {"email": "SMOKE.test@example.com ", "password": "smoke-pass-1"}, content_type=J), 200)
         signed_in = Client(**H, HTTP_AUTHORIZATION=f"Bearer {body['token']}")
         check("me with its token", signed_in.get("/api/auth/me"), 200)

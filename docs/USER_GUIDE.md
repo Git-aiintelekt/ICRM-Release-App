@@ -103,7 +103,8 @@ Super admins give roles in **Settings → Users & access**. Pages an admin turne
 
 - Sign in with your **e-mail** and **password**. The eye shows the password as you type.
 - **Forgot password?** e-mails a link (valid for 30 minutes, usable once).
-- **Create one:** self sign-up, for company e-mail addresses only. A new account sees no
+- **Create one:** self sign-up, for company e-mail addresses only. Enter your e-mail and click **Send code**, type the
+  6-digit code from the e-mail (valid for 10 minutes), then choose a password. A new account sees no
   release notes until a super admin assigns products or clients to it.
 - After 5 wrong passwords the account is locked for 15 minutes.
 - The first sign-in of a default login (superadmin or admin) asks for a new password before anything else.

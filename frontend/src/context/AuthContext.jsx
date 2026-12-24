@@ -30,8 +30,8 @@ export function AuthProvider({ children }) {
       user,
       checking,
       login: (email, password) => authService.login(email, password).then(startSession),
-      register: (email, password, displayName) =>
-        authService.register(email, password, displayName).then(startSession),
+      register: (signupToken, password, displayName) =>
+        authService.register(signupToken, password, displayName).then(startSession),
       resetPassword: (token, password) => authService.resetPassword(token, password).then(startSession),
       changePassword: (current, password) => authService.changePassword(current, password).then(startSession),
       // Reload the signed-in user (e.g. after an admin turns a menu on or off).

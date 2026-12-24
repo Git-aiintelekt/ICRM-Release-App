@@ -139,6 +139,7 @@ REST_FRAMEWORK = {
     "DEFAULT_THROTTLE_RATES": {
         "login": env("THROTTLE_LOGIN", "10/min"),
         "register": env("THROTTLE_REGISTER", "5/hour"),
+        "register_check": env("THROTTLE_REGISTER_CHECK", "30/hour"),
         "password_reset": env("THROTTLE_PASSWORD_RESET", "5/hour"),
         "public_read": env("THROTTLE_PUBLIC", "60/min"),
         "assistant": env("THROTTLE_ASSISTANT", "30/min"),  # per user: the in-app assistant (robot), no AI

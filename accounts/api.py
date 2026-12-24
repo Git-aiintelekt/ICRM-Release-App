@@ -17,14 +17,15 @@ from rest_framework.response import Response
 from audit import models as audit
 from audit.models import AuditLog
 from audit.service import record
-from config.api import (CanOpen, IsSignedIn, IsSuperAdmin, LoginThrottle, PasswordResetThrottle, RegisterThrottle, bad_request,
-                        not_found)
+from config.api import (CanOpen, IsSignedIn, IsSuperAdmin, LoginThrottle, PasswordResetThrottle, RegisterCheckThrottle,
+                        RegisterThrottle, bad_request, not_found)
 from config.mail import delivery_mode
 
-from . import areas
+from . import areas, signup_codes
 from .backends import EmailBackend
 from .models import ROLE_GROUPS, SUPER_ADMIN_GROUP_ID, AdminAreas, AppUser, AppUserSecurityGroup, PasswordChangeRequired, role_of
-from .tokens import create_reset_token, create_token, read_reset_token, revoke_all_tokens, revoke_token
+from .tokens import (create_reset_token, create_signup_token, create_token, read_reset_token, read_signup_token,
+                     revoke_all_tokens, revoke_token)
 
 log = logging.getLogger(__name__)
 
@@ -84,8 +85,17 @@ class CredentialsSerializer(serializers.Serializer):
     password = serializers.CharField(min_length=1, max_length=200, trim_whitespace=False)
 
 
-class RegisterSerializer(serializers.Serializer):
+class RegisterCodeSerializer(serializers.Serializer):
     email = serializers.RegexField(EMAIL_PATTERN, max_length=191)
+
+
+class RegisterVerifySerializer(serializers.Serializer):
+    email = serializers.RegexField(EMAIL_PATTERN, max_length=191)
+    code = serializers.RegexField(r"^[0-9]{6}$", error_messages={"invalid": "Enter the 6 digits from the email."})
+
+
+class RegisterSerializer(serializers.Serializer):
+    signup_token = serializers.CharField(max_length=1000)
     password = serializers.CharField(min_length=8, max_length=200, trim_whitespace=False)
     display_name = serializers.CharField(max_length=150, required=False, allow_null=True, allow_blank=True)
 
@@ -123,19 +133,81 @@ def auth_options(request):
                      "publicReleaseNotes": settings.PUBLIC_RELEASE_NOTES})
 
 
-@api_view(["POST"])
-@throttle_classes([RegisterThrottle])
-def register(request):
-    if not settings.ALLOW_REGISTRATION:
-        return Response({"detail": "Sign-up is closed. Ask an administrator for an account."},
-                        status=status.HTTP_403_FORBIDDEN)
-    body = _valid(RegisterSerializer, request)
-    email = body["email"].strip().lower()
+def _signup_closed():
+    if settings.ALLOW_REGISTRATION:
+        return None
+    return Response({"detail": "Sign-up is closed. Ask an administrator for an account."},
+                    status=status.HTTP_403_FORBIDDEN)
+
+
+def _signup_email_problem(email: str):
+    """Why this address can't get an account (its domain, or it has one already), as the answer; None when it can."""
     domains = settings.REGISTRATION_EMAIL_DOMAINS
     if domains and email.rpartition("@")[2] not in domains:
         raise bad_request(f"Sign-up is limited to {_registration_domains_text()} email addresses.")
     if AppUser.objects.filter(email=email).exists() or AppUser.objects.filter(username=email).exists():
         return Response({"detail": "An account with that email already exists."}, status=status.HTTP_409_CONFLICT)
+    return None
+
+
+@api_view(["POST"])
+@throttle_classes([RegisterThrottle])
+def register_code(request):
+    """Sign-up, step 1: emails a code to the address. The answer never holds the code."""
+    if closed := _signup_closed():
+        return closed
+    email = _valid(RegisterCodeSerializer, request)["email"].strip().lower()
+    if problem := _signup_email_problem(email):
+        return problem
+    try:
+        code = signup_codes.create(email)
+    except signup_codes.TooManyCodes as exc:
+        return Response({"detail": str(exc)}, status=status.HTTP_429_TOO_MANY_REQUESTS)
+    minutes = signup_codes.TTL_SECONDS // 60
+    text = (
+        "Hello,\n\n"
+        f"Your Release Manager sign-up code is: {code}\n\n"
+        f"Enter it on the sign-up page to confirm this email address. It works once, for {minutes} minutes.\n\n"
+        "If you didn't ask for an account, ignore this email; no account is created without the code.\n"
+    )
+    # Not in the background: the person waits for this email, so they must be told when it can't be sent.
+    try:
+        send_mail("Your Release Manager sign-up code", text, None, [email], fail_silently=False)
+    except Exception as exc:  # noqa: BLE001 - any mail failure gets the same answer; the reason is for the log
+        signup_codes.cancel(email)
+        log.error("Sign-up code email could not be sent: %s: %s", type(exc).__name__, exc)
+        return Response({"detail": "The code could not be emailed. Try again later, or ask an administrator."},
+                        status=status.HTTP_502_BAD_GATEWAY)
+    log.info("Sign-up code email handed to the %s mail backend.", delivery_mode())
+    return Response({"message": f"We sent a 6-digit code to {email}. It works for {minutes} minutes.",
+                     "resendSeconds": signup_codes.RESEND_SECONDS}, status=status.HTTP_202_ACCEPTED)
+
+
+@api_view(["POST"])
+@throttle_classes([RegisterCheckThrottle])
+def register_verify(request):
+    """Sign-up, step 2: the right code gives the token that step 3 needs."""
+    if closed := _signup_closed():
+        return closed
+    body = _valid(RegisterVerifySerializer, request)
+    email = body["email"].strip().lower()
+    if not signup_codes.check(email, body["code"]):
+        raise bad_request("That code is wrong, expired or already used. Check the email, or ask for a new code.")
+    return Response({"signupToken": create_signup_token(email)})
+
+
+@api_view(["POST"])
+@throttle_classes([RegisterCheckThrottle])
+def register(request):
+    """Sign-up, step 3: creates the account. The address comes from the token, never from the request."""
+    if closed := _signup_closed():
+        return closed
+    body = _valid(RegisterSerializer, request)
+    email = read_signup_token(body["signup_token"])
+    if email is None:
+        raise bad_request("Your email confirmation has expired. Ask for a new code.")
+    if problem := _signup_email_problem(email):
+        return problem
     # New accounts use their email as the username and get no admin or Jira access; an admin grants it.
     with transaction.atomic():
         user = AppUser.objects.create_user(email, body["password"], email=email,

@@ -1,14 +1,16 @@
 """Sign-in tokens, revocation, rate limits, lockout and sign-up rules (no database: queries are mocked)."""
+import re
 import time
 from unittest import mock
 
+from django.core import mail
 from django.core.cache import cache
 from django.test import SimpleTestCase, override_settings
 from rest_framework.test import APIRequestFactory, force_authenticate
 
 from integrations.tests.fakes import FakeUser
 
-from . import api, areas, tokens
+from . import api, areas, signup_codes, tokens
 from .models import AdminAreas, AppUser
 
 # Through accounts.api: importing config.api first would load it before DRF's views (a circular import).
@@ -155,10 +157,11 @@ class RegistrationRuleTests(AuthApiTestCase):
     def setUp(self):
         super().setUp()
         mock.patch.object(RegisterThrottle, "THROTTLE_RATES", {"register": "1000/hour"}).start()
+        mock.patch.object(api.RegisterCheckThrottle, "THROTTLE_RATES", {"register_check": "1000/hour"}).start()
         self.exists = mock.patch("accounts.api.AppUser.objects").start()
 
     def register(self, email):
-        return self.post(api.register, {"email": email, "password": "long enough 1"})
+        return self.post(api.register_code, {"email": email})
 
     @override_settings(ALLOW_REGISTRATION=False)
     def test_closed_sign_up(self):
@@ -177,6 +180,113 @@ class RegistrationRuleTests(AuthApiTestCase):
         response = api.auth_options(self.factory.get("/api/auth/options"))
         self.assertEqual(response.data, {"registrationOpen": True, "registrationDomains": ["aiintelekt.com"],
                                          "publicReleaseNotes": False})
+
+
+@override_settings(APP_SECRET_KEY="test-secret", ALLOW_REGISTRATION=True, REGISTRATION_EMAIL_DOMAINS=[],
+                   EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend")
+class SignUpCodeTests(AuthApiTestCase):
+    EMAIL = "new@aiintelekt.com"
+
+    def setUp(self):
+        super().setUp()
+        mock.patch.object(RegisterThrottle, "THROTTLE_RATES", {"register": "1000/hour"}).start()
+        mock.patch.object(api.RegisterCheckThrottle, "THROTTLE_RATES", {"register_check": "1000/hour"}).start()
+        mock.patch("accounts.api.transaction.atomic").start()
+        mock.patch("accounts.api._start_session", return_value={"token": "t"}).start()
+        self.users = mock.patch("accounts.api.AppUser.objects").start()
+        self.users.filter.return_value.exists.return_value = False
+
+    def send(self, email=EMAIL):
+        return self.post(api.register_code, {"email": email})
+
+    def verify(self, code, email=EMAIL):
+        return self.post(api.register_verify, {"email": email, "code": code})
+
+    def emailed_code(self):
+        return re.search(r"code is: ([0-9]{6})", mail.outbox[-1].body).group(1)
+
+    def wrong(self, code):
+        return "000000" if code != "000000" else "111111"
+
+    def test_code_then_password_creates_the_account(self):
+        response = self.send(" New@aiintelekt.com ".strip())
+        self.assertEqual(response.status_code, 202)
+        self.assertEqual(mail.outbox[-1].to, [self.EMAIL])
+        code = self.emailed_code()
+        self.assertNotIn(code, str(response.data))
+        token = self.verify(code).data["signupToken"]
+        self.users.create_user.assert_not_called()
+        done = self.post(api.register, {"signupToken": token, "email": "other@x.test", "password": "long enough 1"})
+        self.assertEqual(done.status_code, 201)
+        self.assertEqual(self.users.create_user.call_args.args, (self.EMAIL, "long enough 1"))
+
+    def test_no_account_without_the_code(self):
+        self.assertEqual(self.post(api.register, {"email": self.EMAIL, "password": "long enough 1"}).status_code, 400)
+        for token in ("a.b", tokens.create_token(1)):
+            self.assertEqual(self.post(api.register, {"signupToken": token, "password": "long enough 1"}).status_code, 400)
+        self.users.create_user.assert_not_called()
+
+    def test_sign_up_token_is_no_sign_in_token(self):
+        self.assertIsNone(tokens.read_token(tokens.create_signup_token(self.EMAIL)))
+
+    def test_expired_confirmation_is_refused(self):
+        with mock.patch("accounts.tokens.SIGNUP_TTL_SECONDS", -10):
+            self.assertIsNone(tokens.read_signup_token(tokens.create_signup_token(self.EMAIL)))
+
+    def test_code_works_once_and_for_its_address_only(self):
+        self.send()
+        code = self.emailed_code()
+        self.assertEqual(self.verify(code, email="someone@aiintelekt.com").status_code, 400)
+        self.assertEqual(self.verify(code).status_code, 200)
+        self.assertEqual(self.verify(code).status_code, 400)
+
+    def test_five_wrong_codes_end_it(self):
+        self.send()
+        code = self.emailed_code()
+        for _ in range(5):
+            self.assertEqual(self.verify(self.wrong(code)).status_code, 400)
+        self.assertEqual(self.verify(code).status_code, 400)
+
+    def test_expired_code_is_refused(self):
+        with mock.patch("accounts.signup_codes.TTL_SECONDS", 0):
+            self.send()
+        self.assertEqual(self.verify(self.emailed_code()).status_code, 400)
+
+    def test_emails_to_one_address_are_limited(self):
+        self.assertEqual(self.send().status_code, 202)
+        self.assertEqual(self.send().status_code, 429)  # within the minute
+        with mock.patch("accounts.signup_codes.RESEND_SECONDS", 0):
+            cache.delete(signup_codes._key("wait", self.EMAIL))
+            statuses = [self.send().status_code for _ in range(5)]
+        self.assertEqual(statuses, [202, 202, 202, 202, 429])
+
+    def test_new_code_replaces_the_old_one(self):
+        self.send()
+        old = self.emailed_code()
+        cache.delete(signup_codes._key("wait", self.EMAIL))
+        with mock.patch("accounts.signup_codes.secrets.randbelow", return_value=int(self.wrong(old))):
+            self.send()
+        self.assertEqual(self.verify(old).status_code, 400)
+        self.assertEqual(self.verify(self.emailed_code()).status_code, 200)
+
+    def test_failed_email_is_told_and_can_be_retried(self):
+        with mock.patch("accounts.api.send_mail", side_effect=OSError("smtp.internal refused")), \
+                self.assertLogs("accounts.api", "ERROR"):
+            response = self.send()
+        self.assertEqual(response.status_code, 502)
+        self.assertNotIn("smtp.internal", str(response.data))
+        self.assertEqual(self.send().status_code, 202)
+
+    def test_existing_account_gets_no_code(self):
+        self.users.filter.return_value.exists.return_value = True
+        self.assertEqual(self.send().status_code, 409)
+        self.assertEqual(mail.outbox, [])
+
+    @override_settings(ALLOW_REGISTRATION=False)
+    def test_closed_sign_up_refuses_every_step(self):
+        self.assertEqual(self.send().status_code, 403)
+        self.assertEqual(self.verify("123456").status_code, 403)
+        self.assertEqual(self.post(api.register, {}).status_code, 403)
 
 
 class LogoutTests(AuthApiTestCase):

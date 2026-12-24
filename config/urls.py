@@ -38,6 +38,8 @@ api = [
     path("integrations/products/<int:product_id>/jira-rules/<int:rule_id>", integrations_api.client_rule_remove),
     path("health", health),
     path("auth/options", accounts_api.auth_options),
+    path("auth/register/code", accounts_api.register_code),
+    path("auth/register/verify", accounts_api.register_verify),
     path("auth/register", accounts_api.register),
     path("auth/login", accounts_api.login),
     path("auth/logout", accounts_api.logout),

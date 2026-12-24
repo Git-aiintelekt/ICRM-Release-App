@@ -833,6 +833,25 @@ textarea.input {
   text-decoration: underline;
 }
 
+.auth-code {
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: 0.35em;
+}
+
+.auth-code-actions {
+  display: flex;
+  justify-content: space-between;
+  margin-top: -8px;
+  font-size: 13px;
+}
+
+.auth-code-actions .link-button:disabled {
+  color: var(--text-muted);
+  cursor: default;
+  text-decoration: none;
+}
+
 .form-success {
   padding: 10px 14px;
   border-radius: 8px;

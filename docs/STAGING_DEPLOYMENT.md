@@ -319,7 +319,7 @@ Do this once, together with the release manager, at `https://<host name>`.
    and link its repository (a Bitbucket slug, or a GitHub `owner/name`).
 4. **Grant access:** **Settings → Users & access**. Users and Jira viewers see no release notes until their products and
    clients are chosen under **Can see → Configure**; after an update from before `releases/0010` do this for the existing accounts too. Choose super admin (`FULLADMIN`), admin (`RELEASE_ADMIN`, release
-   notes only) or Jira viewer (`JIRA_VIEWER`, Jira and Bitbucket pages) to the people who need it. Self sign-up is limited to `@aiintelekt.com` addresses unless `.env` says
+   notes only) or Jira viewer (`JIRA_VIEWER`, Jira and Bitbucket pages) to the people who need it. Self sign-up emails a code to the new address, so it needs `EMAIL_MODE=smtp`; it is limited to `@aiintelekt.com` addresses unless `.env` says
    otherwise.
 5. **AI (optional):** **Settings → Integrations → Anthropic API key (AI)**, **Save**, then reload the
    page: the **Write with AI** buttons appear, and the robot's chat sends questions it doesn't recognise to Claude.

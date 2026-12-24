@@ -606,11 +606,11 @@ from / thru dates.
 |---|---|---|
 | Sign-in first | Every page opens on the sign-in form until the user signs in; release notes and screenshots need a signed-in user on the server too. The one exception is the [public page](#public-release-notes), when switched on. | |
 | Default logins | `manage.py setup` creates `superadmin@aiintelekt.com` / `superadmin` and `admin@aiintelekt.com` / `admin` only when there are no users (emails: `DEFAULT_SUPERADMIN_EMAIL`, `DEFAULT_ADMIN_EMAIL`). In a database with users, `manage.py default_logins` creates `superadmin` and makes `admin` a limited admin. Every account signs in with its email address. Until its password is changed the API answers 403 to everything except `/api/auth/me`, `/change-password` and the sign-outs, and Django Admin refuses it. | |
-| Rate limits | Sign-in, sign-up and password reset are counted per client IP; over the limit the API answers 429. | `THROTTLE_LOGIN` (10/min), `THROTTLE_REGISTER` (5/hour), `THROTTLE_PASSWORD_RESET` (5/hour), `NUM_PROXIES` |
+| Rate limits | Sign-in, sign-up (codes emailed; codes and passwords checked) and password reset are counted per client IP; over the limit the API answers 429. | `THROTTLE_LOGIN` (10/min), `THROTTLE_REGISTER` (5/hour), `THROTTLE_REGISTER_CHECK` (30/hour), `THROTTLE_PASSWORD_RESET` (5/hour), `NUM_PROXIES` |
 | Account lockout | After 5 failed sign-ins to one account its sign-in is refused for 15 minutes (audited). A password reset unlocks it. | `LOGIN_LOCKOUT_ATTEMPTS`, `LOGIN_LOCKOUT_SECONDS` |
 | Sign out | **Sign out** (account button at the top of the menu) ends this device's token (`revoked_token`); `POST /api/auth/logout-all` ends every device's (`user_token_cutoff`, audited). A password change or disabling an account also ends every earlier sign-in. | |
 | Password reset | **Forgot password** emails a link valid for `PASSWORD_RESET_TTL_SECONDS` (default 30 minutes), usable once. | `APP_BASE_URL` |
-| Self sign-up | Limited to `@aiintelekt.com` addresses by default; can be switched off. | `ALLOW_REGISTRATION`, `REGISTRATION_EMAIL_DOMAINS` |
+| Self sign-up | The person enters their email, gets a 6-digit code by email, and chooses a password only after entering it. The code works once, for 10 minutes and 5 tries; one address gets at most one code a minute and 5 an hour. Codes are kept in memory, so a restart means asking for a new one. **Needs working email** (`EMAIL_MODE=smtp`). Limited to `@aiintelekt.com` addresses by default; can be switched off. | `ALLOW_REGISTRATION`, `REGISTRATION_EMAIL_DOMAINS` |
 | Content Security Policy | Report-only by default (logged in the browser console). | `CSP_ENFORCE=true` |
 | Health check | `GET /api/health`: 200 `{"status": "ok"}`, or 503 when the database doesn't answer. | |
 
@@ -808,7 +808,7 @@ send **`X-Product: <id>`** (the header's product or client; none = the first pro
 | `POST /api/admin/releases/parse` (file), `POST /api/admin/releases` (publish) | `releases.api.parse_upload`, `publish` | admin or super admin |
 | `PATCH/DELETE /api/admin/releases/{id}`; `POST .../{id}/items`, `.../{id}/items/import`, `.../{id}/images`, `.../{id}/approval` (`{approved}`: every change; super admins); `GET .../{id}/notes-file`; `POST .../{id}/email`, `.../{id}/email/preview`; `GET/POST /api/admin/email-logos`, `DELETE .../email-logos/{id}`, `GET .../email-logos/{id}/image`; `GET /api/admin/email-settings`, `POST /api/admin/email-contacts`, `DELETE .../email-contacts/{id}`, `POST /api/admin/email-templates`, `PUT/DELETE .../email-templates/{id}` (addresses are the `X-Product`'s) | `releases.api` | admin or super admin |
 | `PATCH/DELETE /api/admin/release-items/{id}`, `/api/admin/release-images/{id}`; `POST /api/admin/release-items/{id}/approval` (`{approved}`: one change; super admins), `.../{id}/safe` (`{safe}`: show a change hidden for sensitive information) | `releases.api` | admin or super admin |
-| `POST /api/auth/register`, `/login`, `/forgot-password`, `/reset-password`, `/change-password`, `/logout`, `/logout-all`; `GET /api/auth/me`, `/api/auth/options` | `accounts.api` | public / signed in |
+| `POST /api/auth/register/code` (`{email}`: emails the code), `/register/verify` (`{email, code}` → `signupToken`), `/register` (`{signupToken, password, displayName?}`), `/login`, `/forgot-password`, `/reset-password`, `/change-password`, `/logout`, `/logout-all`; `GET /api/auth/me`, `/api/auth/options` | `accounts.api` | public / signed in |
 | `GET /api/admin/users`, `PATCH /api/admin/users/{id}`, `PUT /api/admin/users/{id}/products` | `accounts.api` | admin with **Users & access** (not for admins' accounts) |
 | `PUT /api/admin/users/{id}/areas` (`{areas}`: an admin's menus and Settings tabs) | `accounts.api` | super admin |
 | `GET /api/admin/audit-log`, `/api/admin/audit-log.csv` | `audit.api` | admin |
@@ -857,7 +857,7 @@ send **`X-Product: <id>`** (the header's product or client; none = the first pro
 | `ENABLE_DJANGO_ADMIN` | `false` | Django Admin at `/admin/` |
 | `PUBLIC_RELEASE_NOTES`, `THROTTLE_PUBLIC` | `false`, `60/min` | Public release notes |
 | `ALLOW_REGISTRATION`, `REGISTRATION_EMAIL_DOMAINS` | `true`, `aiintelekt.com` | Self sign-up |
-| `THROTTLE_LOGIN`, `THROTTLE_REGISTER`, `THROTTLE_PASSWORD_RESET`, `LOGIN_LOCKOUT_ATTEMPTS`, `LOGIN_LOCKOUT_SECONDS`, `NUM_PROXIES` | see [security](#users-roles-and-sign-in-security) | Sign-in protection |
+| `THROTTLE_LOGIN`, `THROTTLE_REGISTER`, `THROTTLE_REGISTER_CHECK`, `THROTTLE_PASSWORD_RESET`, `LOGIN_LOCKOUT_ATTEMPTS`, `LOGIN_LOCKOUT_SECONDS`, `NUM_PROXIES` | see [security](#users-roles-and-sign-in-security) | Sign-in protection |
 | `CSP_ENFORCE` | `false` | Enforce the Content Security Policy |
 | `EMAIL_MODE`, `MAIL_FILE_DIR`, `MAIL_FROM`, `SMTP_*` | `file`, `sent_emails` | [Email](#email) |
 | `JIRA_BASE_URL`, `JIRA_CLOUD_ID`, `JIRA_EMAIL`, `JIRA_API_TOKEN` | - | Jira connection (or enter in the app) |

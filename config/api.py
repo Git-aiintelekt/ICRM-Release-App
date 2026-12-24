@@ -150,6 +150,11 @@ class RegisterThrottle(_ClientIPThrottle):
     scope = "register"
 
 
+class RegisterCheckThrottle(_ClientIPThrottle):
+    """Sign-up steps that send no email: checking the code, choosing the password."""
+    scope = "register_check"
+
+
 class PasswordResetThrottle(_ClientIPThrottle):
     scope = "password_reset"
 

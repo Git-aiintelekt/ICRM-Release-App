@@ -3,6 +3,7 @@ import HeaderActions from '../components/HeaderActions';
 import Icon from '../components/MenuIcon';
 import { IntroText, PageIntro } from '../components/PageIntro';
 import ReleaseEntry from '../components/ReleaseEntry';
+import RefreshReleasesButton from '../components/RefreshReleasesButton';
 import SensitiveReview from '../components/SensitiveReview';
 import { Spinner } from '../components/Spinner';
 import { useAuth } from '../context/AuthContext';
@@ -250,6 +251,7 @@ function ReleasesPage({ publicView = false }) {
   const showVersions = intro[0] && versionsOpen;
   const showGlance = intro[0] && glanceOpen;
   const [activeAnchor, setActiveAnchor] = useState(null);
+  const [refreshed, setRefreshed] = useState(null); // what the Refresh button did: { text, error }
 
   useEffect(() => {
     (publicView ? getPublicReleases(publicKey) : isAdmin ? getReleasesToCheck() : getReleases())
@@ -394,6 +396,7 @@ function ReleasesPage({ publicView = false }) {
 
       {user?.isAdmin && (
         <HeaderActions>
+          <RefreshReleasesButton onDone={reload} onResult={setRefreshed} />
           <SensitiveReview
             releases={allReleases}
             onSaved={(updated) => setReleases((current) => current.map((r) => (r.id === updated.id ? updated : r)))}
@@ -407,6 +410,11 @@ function ReleasesPage({ publicView = false }) {
         </HeaderActions>
       )}
 
+      {refreshed && (
+        <p className={refreshed.error ? 'form-error releases-refreshed' : 'form-success releases-refreshed'} role="status">
+          {refreshed.text}
+        </p>
+      )}
       {loading && <Spinner label="Loading release history" />}
       {error && <p className="status-text status-error">{error}</p>}
       {!loading && !error && releases.length === 0 && <p className="status-text">No {productName} release notes are published yet.</p>}

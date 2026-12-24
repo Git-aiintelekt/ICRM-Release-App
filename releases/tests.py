@@ -527,6 +527,38 @@ class SignedInReadTests(SimpleTestCase):
             api.release_image(request, 1)
 
 
+class RemovedChangeTests(SimpleTestCase):
+    """A change an admin deletes or renames is remembered, so the branch sync doesn't add its commit again."""
+
+    def setUp(self):
+        self.item = mock.MagicMock(jira_id=None, title="Page headings", category="BUG_FIX")
+        mock.patch("releases.api.transaction.atomic").start()
+        mock.patch("releases.api._edited").start()
+        mock.patch("releases.api.one_release_json", return_value={}).start()
+        mock.patch("releases.api.ReleaseItem.objects").start().select_related.return_value.filter.return_value \
+            .first.return_value = self.item
+        self.remember = mock.patch("releases.api.release_sync.remember_removed").start()
+        self.addCleanup(mock.patch.stopall)
+
+    def send(self, method, **data):
+        request = getattr(APIRequestFactory(), method)("/x", data, format="json")
+        force_authenticate(request, user=FakeUser(admin=True))
+        self.assertEqual(api.item_detail(request, 1).status_code, 200)
+        return [c.args[1:] for c in self.remember.call_args_list]
+
+    def test_deleted(self):
+        self.assertEqual(self.send("delete"), [(None, "Page headings")])
+
+    def test_renamed(self):
+        self.assertIn((None, "Page headings"), self.send("patch", category="BUG_FIX", title="Headings show whole letters"))
+
+    def test_given_a_jira_id(self):
+        self.assertIn((None, "Page headings"), self.send("patch", category="BUG_FIX", title="Page headings", jiraId="CT-1"))
+
+    def test_same_title_is_not_remembered(self):
+        self.assertEqual(self.send("patch", category="BUG_FIX", title="Page headings", description="More"), [])
+
+
 class PublicReadTests(SimpleTestCase):
     """The public release notes: anyone may read them while PUBLIC_RELEASE_NOTES=true, without Jira numbers."""
 

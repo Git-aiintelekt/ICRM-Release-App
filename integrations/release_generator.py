@@ -291,7 +291,7 @@ TRAILER_RE = re.compile(r"^(co-authored-by|signed-off-by|reviewed-by|change-id):
 def commit_change(message: str) -> dict | None:
     """A GitHub commit message without a Jira key -> a change {category, title, description}, or None for merges,
     chores and empty messages."""
-    lines = (message or "").strip().splitlines()
+    lines = OUTSIDE_UTF8MB3.sub("", message or "").strip().splitlines()
     if not lines or MERGE_RE.match(lines[0]):
         return None
     subject = lines[0].strip()

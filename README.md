@@ -240,8 +240,14 @@ also signs you in to Admin. Admin has release versions (with their product), cha
   product; the page shows the new issues on the next view, on top. Skipped: keys Jira doesn't know (a typo in a
   commit), issues already there under a new key (moved project), and issues an admin **deleted** from the release or
   changed the Jira ID of: those are remembered (`integration_scope` rows of kind `REMOVED_ISSUE`) and never added
-  back. Each sync is in the audit log as "Bitbucket sync". `RELEASE_BRANCH_SYNC=false` turns it off. Code:
+  back. In a GitHub repository, commits
+  **without** a Jira key are added too, by the same rules as in a draft (not for a client with Jira rules); one that an
+  admin deleted, renamed or left out of the draft isn't added again. Everything added is a draft. Each sync is in the
+  audit log as "Branch sync". `RELEASE_BRANCH_SYNC=false` turns it off. Code:
   `integrations/release_sync.py`.
+- **Refresh** (admins, in the menu on Release Notes): reads the release branches and Jira again now, adds what is new and
+  says how many changes each version got. `POST /api/integrations/release-notes/refresh`, limited like Clear cache &
+  refresh (`THROTTLE_CACHE_CLEAR`); works with `RELEASE_BRANCH_SYNC=false` too.
 - **Draft and approve** (only super admins approve or move back to draft; admins add, edit and delete changes): every change starts as a **draft**: drafted from a branch, added by hand or by CSV, or
   added by the branch sync. **Approve** next to a change, or **Approve all** for the version, puts it on the public page, in the
   Word document and the email; **Move to draft** takes it out. With nothing approved, download and email are refused. Drafts
@@ -571,8 +577,9 @@ Example: this app's own repository, `https://github.com/Git-aiintelekt/ICRM-Rele
      repeats of the same title.
    - A client with **Jira rules** keeps only its Jira issues: commits without a key are left out (the draft says how
      many).
-   - In **Bitbucket** repositories only Jira keys make changes, as before. The automatic sync after publishing adds
-     only Jira issues; new key-less commits come in with the next version's draft.
+   - In **Bitbucket** repositories only Jira keys make changes, as before.
+   - After publishing, new commits on the release branch are added by the same rules, as drafts: automatically when the
+     release notes are viewed, or at once with **Refresh** on Release Notes.
 
 ---
 

@@ -32,6 +32,8 @@ const toDraft = (parsed) => ({
   knownIssuesText: parsed.knownIssues.join('\n'),
   upgradeNotesText: parsed.upgradeNotes.join('\n'),
   parsedVersion: parsed.version ?? '',
+  // Changes drafted from GitHub commits, known by their title: those removed or renamed here stay out of the release.
+  commitTitles: parsed.source ? parsed.items.filter((item) => !item.jiraId).map((item) => item.title.trim()) : [],
   items: parsed.items.map((item, index) => ({ ...item, key: index })),
 });
 
@@ -324,6 +326,7 @@ function UploadPage() {
     setPublishing(true);
     try {
       const upcoming = draft.status === 'UPCOMING';
+      const titles = new Set(draft.items.map((item) => item.title.trim().toLowerCase()));
       const release = await publishRelease({
         fileName: draft.fileName,
         version: draft.version.trim(),
@@ -344,6 +347,7 @@ function UploadPage() {
         })),
         // Drafted from Bitbucket: the screens are limited to these release branches once it's published.
         branches: (draft.source?.repositories ?? []).map(({ repository, branch }) => ({ repository, branch })),
+        leftOut: draft.commitTitles.filter((title) => title && !titles.has(title.toLowerCase())),
       });
       setPublished(release);
       setDraft(null);

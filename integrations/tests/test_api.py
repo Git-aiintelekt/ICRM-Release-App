@@ -1,7 +1,7 @@
 """Authorization, status/refresh, and the dashboard (MOCKED external responses)."""
 from unittest import mock
 
-from django.test import override_settings
+from django.test import SimpleTestCase, override_settings
 
 from audit import models as audit
 from integrations import api
@@ -160,7 +160,26 @@ class ScopeAdminTests(IntegrationTestCase):
         super().setUp()
         self.rows = mock.patch("integrations.api.IntegrationScope").start()
         self.rows.objects.filter.return_value.exists.return_value = False
+        mock.patch("integrations.api.transaction.atomic").start()
         self.serve(bitbucket_and_jira())
+
+    def test_removing_and_adding_a_branch_hides_and_shows_its_version(self):
+        name = "release/icrm_release_10_8_5_08102025"
+        row = mock.Mock(kind="BRANCH", repository="icrm-base-framework-master", value=name)
+        self.rows.objects.filter.return_value.first.return_value = row
+        other = mock.Mock(kind="BRANCH", repository="icrm-b2b-master", value=name)  # the same version, another repository
+        mock.patch("integrations.api.release_generator.same_version_rows", return_value=[other]).start()
+        hide = mock.patch("integrations.api.release_generator.hide_versions_of", return_value=["iCRM 10.8.5"]).start()
+        show = mock.patch("integrations.api.release_generator.show_versions_of", return_value=["iCRM 10.8.5"]).start()
+        self.assertEqual(self.call(api.scope_remove, VIEWER, method="delete", scope_id=3).status_code, 403)
+        hide.assert_not_called()
+        self.assertEqual(self.call(api.scope_remove, ADMIN, method="delete", scope_id=3).status_code, 200)
+        row.delete.assert_called_once()
+        other.delete.assert_called_once()
+        hide.assert_called_once_with("icrm-base-framework-master", name, ADMIN)
+        self.assertEqual(self.audit.call_args_list[1].kwargs["target"], "iCRM 10.8.5")
+        self.assertEqual(self.add(ADMIN, kind="BRANCH", repository="icrm-base-framework-master", value=name).status_code, 201)
+        show.assert_called_once_with("icrm-base-framework-master", name)
 
     def add(self, user, **data):
         return self.call(api.scope_add, user, method="post", data=data)
@@ -201,8 +220,33 @@ class ScopeAdminTests(IntegrationTestCase):
         self.assertEqual(self.rows.objects.create.call_args.kwargs, {"kind": "REPOSITORY", "value": "new-repo", "added_by": ADMIN})
         self.assertEqual(self.add(ADMIN, kind="REPOSITORY", value="gone").status_code, 400)
         self.assertEqual(self.add(ADMIN, kind="REPOSITORY", value="icrm-base-framework-master").status_code, 400)  # listed
-        self.assertEqual(self.add(ADMIN, kind="REPOSITORY", value="a/b").status_code, 400)
+        self.assertEqual(self.add(ADMIN, kind="REPOSITORY", value="a b").status_code, 400)
+        self.assertEqual(self.add(ADMIN, kind="REPOSITORY", value="acme/x/y").status_code, 400)
         self.rows.objects.create.assert_called_once()
+
+    def test_only_optional_menus_can_be_turned_off(self):
+        response = self.add(ADMIN, kind="MENU_HIDDEN", value="/jira")
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(self.rows.objects.create.call_args.kwargs["value"], "/jira")
+        self.assertEqual(self.audit.call_args.args[1], audit.INTEGRATION_SCOPE)
+        for path in ("/", "/settings", "/nope"):  # the home page and Settings always stay
+            self.assertEqual(self.add(ADMIN, kind="MENU_HIDDEN", value=path).status_code, 400, path)
+        self.assertEqual(self.add(VIEWER, kind="MENU_HIDDEN", value="/jira").status_code, 403)
+
+    def test_an_admin_switches_menus_but_nothing_else(self):
+        admin = FakeUser(admin=True, superadmin=False)
+        self.assertEqual(self.add(admin, kind="MENU_HIDDEN", value="/jira").status_code, 201)
+        self.rows.objects.create.reset_mock()
+        for kind in ("BRANCH", "FIX_VERSION", "JIRA_PROJECT", "REPOSITORY", "REPOSITORY_HIDDEN", "VERSION_START", "", None):
+            self.assertEqual(self.add(admin, kind=kind, repository="icrm-base-framework-master", value="x").status_code, 403, kind)
+        self.rows.objects.create.assert_not_called()
+        first = self.rows.objects.filter.return_value.first
+        first.return_value = mock.Mock(kind="JIRA_PROJECT", repository="", value="NEWP")
+        self.assertEqual(self.call(api.scope_remove, admin, method="delete", scope_id=3).status_code, 403)
+        first.return_value.delete.assert_not_called()
+        first.return_value = mock.Mock(kind="MENU_HIDDEN", repository="", value="/jira")
+        self.assertEqual(self.call(api.scope_remove, admin, method="delete", scope_id=4).status_code, 200)
+        first.return_value.delete.assert_called_once()
 
     def test_a_version_start_date_replaces_the_old_one(self):
         self.assertEqual(self.add(ADMIN, kind="VERSION_START", repository="10.9", value="2025-11-03").status_code, 201)
@@ -219,3 +263,63 @@ class ScopeAdminTests(IntegrationTestCase):
         self.repository_changes = (["new-repo"], [])
         self.assertEqual(self.add(ADMIN, kind="REPOSITORY_HIDDEN", value="icrm-base-framework-master").status_code, 201)
         self.assertEqual(self.add(ADMIN, kind="REPOSITORY_HIDDEN", value="new-repo").status_code, 400)  # not from .env
+
+
+class MaskedCredentialTests(SimpleTestCase):
+    def test_a_token_is_never_returned_whole(self):
+        from integrations.api import masked
+        self.assertIsNone(masked(""))
+        self.assertEqual(masked("short-token"), "••••••••")
+        token = "ghp_" + "x" * 32 + "AbCd"
+        self.assertEqual(masked(token), "••••••••AbCd")
+        self.assertNotIn("ghp_", masked(token))
+
+
+class ClearCacheTests(IntegrationTestCase):
+    def test_jira_viewers_can_clear_and_it_is_audited(self):
+        from integrations.tests.fakes import FakeUser
+        with mock.patch("integrations.api.cache.invalidate") as invalidate, mock.patch("integrations.api.record") as audit_:
+            response = self.call(api.clear_cache, FakeUser(jira=True), method="post")
+        self.assertEqual(response.status_code, 200)
+        invalidate.assert_called_once_with()
+        self.assertEqual(audit_.call_args.kwargs["details"], "cache cleared")
+
+    def test_others_cannot(self):
+        from integrations.tests.fakes import FakeUser
+        with mock.patch("integrations.api.cache.invalidate") as invalidate:
+            self.assertEqual(self.call(api.clear_cache, FakeUser(), method="post").status_code, 403)
+            self.assertEqual(self.call(api.clear_cache, None, method="post").status_code, 401)
+        invalidate.assert_not_called()
+
+
+class AssignedProductTests(IntegrationTestCase):
+    """A Jira viewer with assigned products (releases/access.py)."""
+
+    def setUp(self):
+        super().setUp()
+        self.serve(bitbucket_and_jira())
+        self.access = {1: ["CT"]}
+
+    def test_a_jira_project_limit_applies_to_all_tickets(self):
+        mock.patch("integrations.client_rules.rules_for", return_value={"projects": [], "sources": [], "issues": []}).start()
+        search = mock.patch("integrations.api.JiraClient.search", return_value={"issues": []}).start()
+        response = self.call(api.jira_issues, VIEWER)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('project in ("CT")', search.call_args.args[0])
+        self.access = {1: []}  # nothing says which tickets are this product's
+        self.assertEqual(self.call(api.jira_issues, VIEWER).status_code, 400)
+
+    def test_repositories_and_totals_are_refused(self):
+        for view, kwargs in ((api.bitbucket_repositories, {}), (api.jira_summary, {}), (api.jira_releases, {}),
+                             (api.bitbucket_commits, {"slug": "icrm-base-framework-master"}),
+                             (api.bitbucket_branches, {"slug": "icrm-base-framework-master"}),
+                             (api.bitbucket_pull_requests, {"slug": "icrm-base-framework-master"})):
+            with self.subTest(view=view.__name__):
+                self.assertEqual(self.call(view, VIEWER, **kwargs).status_code, 403)
+        self.access = {1: []}  # no project limit: the product's own repositories only
+        self.assertEqual(self.call(api.bitbucket_branches, VIEWER, slug="icrm-base-framework-master").status_code, 200)
+        self.assertEqual(self.call(api.bitbucket_branches, VIEWER, slug="other-repo").status_code, 403)
+
+    def test_status_leaves_out_other_products_repositories(self):
+        body = self.call(api.status, VIEWER).data
+        self.assertEqual((body["bitbucket"]["allRepositories"], body["scope"]["entries"]), ([], []))

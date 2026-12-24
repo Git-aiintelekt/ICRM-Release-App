@@ -2,11 +2,11 @@
 (see models.IntegrationScope)."""
 from django.core.cache import cache
 
-from .models import (BRANCH, FIX_VERSION, JIRA_PROJECT, REMOVED_ISSUE, REPOSITORY, REPOSITORY_HIDDEN, VERSION_START,
-                     IntegrationScope)
+from .models import (BRANCH, CLIENT_KINDS, FIX_VERSION, HIDDEN_VERSION, JIRA_PROJECT, MENU_HIDDEN, REMOVED_ISSUE, REPOSITORY, REPOSITORY_HIDDEN,
+                     VERSION_START, IntegrationScope)
 
 _EXTRAS_KEY = "integrations:scope-extras"
-_EXTRA_KINDS = (JIRA_PROJECT, REPOSITORY, REPOSITORY_HIDDEN)
+_EXTRA_KINDS = (JIRA_PROJECT, REPOSITORY, REPOSITORY_HIDDEN, MENU_HIDDEN)
 
 
 def _extras() -> dict:
@@ -31,6 +31,32 @@ def repository_changes() -> tuple[list[str], list[str]]:
     return extras[REPOSITORY], extras[REPOSITORY_HIDDEN]
 
 
+def hidden_menus() -> list[str]:
+    """The left-menu pages an admin turned off (paths such as "/jira"), sent with every user's /api/auth/me."""
+    return _extras()[MENU_HIDDEN]
+
+
+def version_key(product_id, version) -> str:
+    return f"{product_id}:{version}"[:100]
+
+
+def hidden_versions(product_id) -> set[str]:
+    """The product's versions that no screen shows, because their last linked release branch was removed."""
+    keys = IntegrationScope.objects.filter(kind=HIDDEN_VERSION, repository__startswith=f"{product_id}:")
+    return {key.split(":", 1)[1] for key in keys.values_list("repository", flat=True)}
+
+
+def hide_version(product_id, version, branch: str, user=None) -> None:
+    IntegrationScope.objects.get_or_create(kind=HIDDEN_VERSION, repository=version_key(product_id, version),
+                                           defaults={"value": branch[:200], "added_by": user})
+
+
+def show_version(product_id, version) -> bool:
+    """Whether the version was hidden."""
+    return IntegrationScope.objects.filter(kind=HIDDEN_VERSION,
+                                           repository=version_key(product_id, version)).delete()[0] > 0
+
+
 def forget() -> None:
     cache.delete(_EXTRAS_KEY)
 
@@ -42,7 +68,8 @@ def current() -> dict:
     projects: list[str] = []
     version_starts: dict[str, str] = {}
     entries = []
-    for row in IntegrationScope.objects.exclude(kind=REMOVED_ISSUE):  # those belong to releases, not the screens
+    # Removed issues and hidden versions belong to releases and client rules to clients (client_rules.py), not to the screens.
+    for row in IntegrationScope.objects.exclude(kind__in=(REMOVED_ISSUE, HIDDEN_VERSION, *CLIENT_KINDS)):
         if row.kind == BRANCH:
             branches.setdefault(row.repository, []).append(row.value)
         elif row.kind == FIX_VERSION:

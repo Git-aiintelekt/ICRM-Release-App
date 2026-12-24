@@ -86,17 +86,23 @@ function AddButton({ label, text = '+', placeholder, parentId }) {
 }
 
 // Header: which product, and which of its clients, every page shows. canAdd: admins get a "+" beside each.
-// "Shared (all clients)" is the product itself: what all its clients have in common (iCRM's clients all use it).
+// "Shared (all clients)" is the product itself: what all its clients have in common (C360's clients all use it).
 function ProductPicker({ canAdd }) {
-  const { topProducts, product, top, clients, selectProduct } = useProduct();
-  if (!product || (topProducts.length < 2 && clients.length === 0 && !canAdd)) {
+  const { products, topProducts, product, top, clients, selectProduct } = useProduct();
+  // Users and Jira viewers get only what is assigned to them: with one product or client there is nothing to pick.
+  if (!product || (products.length < 2 && !canAdd)) {
     return null;
   }
+  // A product of which only clients are assigned: its first client.
+  const selectTop = (id) => {
+    const picked = topProducts.find((p) => p.id === id);
+    selectProduct(picked?.onlyClients ? products.find((p) => p.parentId === id).id : id);
+  };
   return (
     <div className="product-picker">
       <label className="picker-field">
         <span>Product</span>
-        <select className="input" value={top.id} onChange={(event) => selectProduct(Number(event.target.value))}>
+        <select className="input" value={top.id} onChange={(event) => selectTop(Number(event.target.value))}>
           {topProducts.map((p) => (
             <option key={p.id} value={p.id}>
               {p.name}
@@ -110,7 +116,7 @@ function ProductPicker({ canAdd }) {
         <label className="picker-field">
           <span>Client</span>
           <select className="input" value={product.id} onChange={(event) => selectProduct(Number(event.target.value))}>
-            <option value={top.id}>Shared (all clients)</option>
+            {!top.onlyClients && <option value={top.id}>Shared (all clients)</option>}
             {clients.map((c) => (
               <option key={c.id} value={c.id}>
                 {c.name}

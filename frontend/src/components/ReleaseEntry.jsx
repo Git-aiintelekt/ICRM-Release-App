@@ -1,7 +1,9 @@
 import { useState } from 'react';
+import { useProduct } from '../context/ProductContext';
+import { copyText } from '../lib/clipboard';
 import { CATEGORIES, CATEGORY_ORDER, JIRA_BROWSE_URL, formatReleaseDate, versionAnchor } from '../lib/releaseFormat';
-import { deleteItem } from '../services/adminReleaseEditService';
-import { CsvImportButton, DeleteReleaseButton, ItemEditor, ReleaseDetailsEditor, ReleaseEmailPanel, ScreenshotManager } from './ReleaseEditors';
+import { approveAllItems, approveItem, deleteItem } from '../services/adminReleaseEditService';
+import { CsvImportButton, DeleteReleaseButton, ItemEditor, ReleaseDetailsEditor, ScreenshotManager } from './ReleaseEditors';
 import ScreenshotMedia from './ScreenshotMedia';
 
 const COLLAPSED_COUNT = 8;
@@ -38,7 +40,74 @@ function NoteList({ title, lines, className }) {
   );
 }
 
-function ReleaseItemRow({ item, canEdit, onEdit, onDelete, busy }) {
+function CodeBox({ text }) {
+  const [state, setState] = useState(null); // null, 'Copied', 'Not copied'
+  const copy = async () => {
+    setState((await copyText(text)) ? 'Copied' : 'Not copied');
+    setTimeout(() => setState(null), 2000);
+  };
+  return (
+    <div className="code-box">
+      <button type="button" className="code-copy" onClick={copy} aria-label="Copy this code">
+        <span aria-live="polite">{state ?? 'Copy'}</span>
+      </button>
+      <pre tabIndex={0}>
+        <code>{text}</code>
+      </pre>
+    </div>
+  );
+}
+
+function besideCode(parts, index) {
+  // The box makes its own line: a line break kept beside it would be an empty line.
+  let { text } = parts[index];
+  if (parts[index - 1]?.kind === 'code') text = text.replace(/^\s*\n/, '');
+  if (parts[index + 1]?.kind === 'code') text = text.trimEnd();
+  return text;
+}
+
+// Code in a description (SQL, XML, Java...; the server finds it) in a box, apart from the sentences around it.
+function Description({ item }) {
+  if (!item.descriptionParts) {
+    return <p className="note-description">{item.description}</p>;
+  }
+  return (
+    <div className="note-description">
+      {item.descriptionParts.map((part, index) =>
+        part.kind === 'code' ? (
+          <CodeBox key={index} text={part.text} />
+        ) : part.kind === 'inline' ? (
+          <code key={index} className="code-inline">
+            {part.text}
+          </code>
+        ) : (
+          <span key={index}>{besideCode(item.descriptionParts, index)}</span>
+        )
+      )}
+    </div>
+  );
+}
+
+// The description is cut at 2,000 characters: says so, and where the rest is. link: admins open the issue from here.
+export function MoreInJira({ item, link }) {
+  if (!item.descriptionCut) {
+    return null;
+  }
+  return (
+    <p className="more-in-jira">
+      This Jira has more lines.{' '}
+      {link ? (
+        <a href={`${JIRA_BROWSE_URL}${item.jiraId}`} target="_blank" rel="noreferrer">
+          Check {item.jiraId} in Jira ↗
+        </a>
+      ) : (
+        `Check ${item.jiraId} in Jira.`
+      )}
+    </p>
+  );
+}
+
+function ReleaseItemRow({ item, canEdit, canApprove, onEdit, onDelete, onApprove, busy }) {
   return (
     <li className="note-item">
       <span className={`note-label note-label-${item.category.toLowerCase()}`}>
@@ -66,6 +135,25 @@ function ReleaseItemRow({ item, canEdit, onEdit, onDelete, busy }) {
             ))}
           {canEdit && (
             <>
+              <span className={item.approved ? 'approval-badge approval-approved' : 'approval-badge'}>
+                {item.approved ? 'Approved' : 'Draft'}
+              </span>
+              {canApprove && (
+                <button
+                  type="button"
+                  className={item.approved ? 'edit-chip' : 'edit-chip edit-chip-approve'}
+                  onClick={onApprove}
+                  disabled={busy}
+                  aria-label={`${item.approved ? 'Move back to draft' : 'Approve'}: ${item.title}`}
+                  title={
+                    item.approved
+                      ? 'Take this change out of the Word document again'
+                      : 'Put this change in the Word document that is downloaded or emailed'
+                  }
+                >
+                  {item.approved ? 'Move to draft' : 'Approve'}
+                </button>
+              )}
               <button type="button" className="edit-chip" onClick={onEdit} disabled={busy} aria-label={`Edit ${item.title}`}>
                 Edit
               </button>
@@ -83,34 +171,39 @@ function ReleaseItemRow({ item, canEdit, onEdit, onDelete, busy }) {
         </span>
         )}
         </div>
-        {item.description && <p className="note-description">{item.description}</p>}
+        {item.description && <Description item={item} />}
+        <MoreInJira item={item} link={canEdit} />
         <Screenshots images={item.images} className="screenshot-row" />
       </div>
     </li>
   );
 }
 
-function CategorySection({ category, items, forceExpanded, canEdit, editingItemId, setEditingItemId, releaseId, onSaved }) {
+function CategorySection({ category, items, forceExpanded, canEdit, canApprove, editingItemId, setEditingItemId, releaseId, onSaved }) {
   const [expanded, setExpanded] = useState(false);
-  const [deletingId, setDeletingId] = useState(null);
+  const [busy, setBusy] = useState(false); // one save at a time: each answer is the whole release
   const [error, setError] = useState(null);
   const showAll = expanded || forceExpanded || items.length <= COLLAPSED_COUNT;
   const visible = showAll ? items : items.slice(0, COLLAPSED_COUNT);
+
+  const save = async (call) => {
+    setBusy(true);
+    setError(null);
+    try {
+      onSaved(await call());
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
 
   // Admins: remove one change (and its screenshots) straight from the list.
   const remove = async (item) => {
     if (!window.confirm(`Delete "${item.title}" and its screenshots from this release? This can't be undone.`)) {
       return;
     }
-    setDeletingId(item.id);
-    setError(null);
-    try {
-      onSaved(await deleteItem(item.id));
-    } catch (err) {
-      setError(err.message);
-    } finally {
-      setDeletingId(null);
-    }
+    await save(() => deleteItem(item.id));
   };
 
   return (
@@ -135,7 +228,9 @@ function CategorySection({ category, items, forceExpanded, canEdit, editingItemI
               key={item.id}
               item={item}
               canEdit={canEdit}
-              busy={deletingId === item.id}
+              canApprove={canApprove}
+              busy={busy}
+              onApprove={() => save(() => approveItem(item.id, !item.approved))}
               onEdit={() => setEditingItemId(item.id)}
               onDelete={() => remove(item)}
             />
@@ -151,6 +246,40 @@ function CategorySection({ category, items, forceExpanded, canEdit, editingItemI
   );
 }
 
+// Super admins: approves every draft of the version at once.
+function ApproveAllButton({ release, onSaved, onError }) {
+  const [busy, setBusy] = useState(false);
+  const drafts = release.items.filter((item) => !item.approved).length;
+  if (drafts === 0) {
+    return null;
+  }
+  const approveAll = async () => {
+    if (!window.confirm(`Approve all ${drafts} draft changes of version ${release.version}?`)) {
+      return;
+    }
+    setBusy(true);
+    onError(null);
+    try {
+      onSaved(await approveAllItems(release.id, true));
+    } catch (err) {
+      onError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <button
+      type="button"
+      className="button button-primary"
+      onClick={approveAll}
+      disabled={busy}
+      title="Drafts are left out of the public page, the download and the email"
+    >
+      {busy ? 'Approving…' : `Approve all (${drafts})`}
+    </button>
+  );
+}
+
 function releaseWhen(release) {
   if (release.status === 'UPCOMING') {
     return release.plannedLabel ? `Planned for ${release.plannedLabel}` : 'Coming soon';
@@ -158,13 +287,15 @@ function releaseWhen(release) {
   return `Released on ${formatReleaseDate(release.releaseDate)}`;
 }
 
-function ReleaseEntry({ release, items, filtering, canEdit, onChange, onDeleted }) {
+function ReleaseEntry({ release, items, filtering, canEdit, canApprove = false, canDelete = false, onChange, onDeleted }) {
   const anchor = versionAnchor(release.version);
   const upcoming = release.status === 'UPCOMING';
   const [editing, setEditing] = useState(false);
   const [editingDetails, setEditingDetails] = useState(false);
   const [editingItemId, setEditingItemId] = useState(null); // an item id, 'new', or null
-  const [emailing, setEmailing] = useState(false);
+  const { product } = useProduct();
+  const [approveError, setApproveError] = useState(null);
+  const approved = release.items.filter((item) => item.approved).length;
 
   const stopEditing = () => {
     setEditing(false);
@@ -185,46 +316,64 @@ function ReleaseEntry({ release, items, filtering, canEdit, onChange, onDeleted 
       aria-labelledby={`${anchor}-title`}
     >
       <header className="release-entry-header">
+        <div className="release-title-row">
         <h2 id={`${anchor}-title`}>
           <a href={`#${anchor}`} className="anchor-link">
             Version {release.version}
           </a>
           {upcoming && <span className="upcoming-badge">Coming soon</span>}
           {release.isLatest && !upcoming && <span className="latest-badge">Latest</span>}
-          {canEdit && (
-            <button
-              type="button"
-              className={emailing ? 'button button-primary edit-toggle' : 'button button-secondary edit-toggle'}
-              onClick={() => setEmailing((open) => !open)}
-              aria-expanded={emailing}
-            >
-              Email / download
-            </button>
-          )}
-          {canEdit && (
-            <button
-              type="button"
-              className={editing ? 'button button-primary edit-toggle-next' : 'button button-secondary edit-toggle-next'}
-              onClick={() => (editing ? stopEditing() : setEditing(true))}
-            >
-              {editing ? 'Done editing' : 'Edit release'}
-            </button>
-          )}
         </h2>
         <p className="release-date">
           {upcoming ? (
             releaseWhen(release)
           ) : (
             <>
-              Released on <time dateTime={release.releaseDate}>{formatReleaseDate(release.releaseDate)}</time>
+              <span className="released-on">Released on </span>
+              <time dateTime={release.releaseDate}>{formatReleaseDate(release.releaseDate)}</time>
             </>
           )}
           <span className="dot" aria-hidden="true">·</span>
           {release.items.length} {upcoming ? 'planned changes' : 'changes'}
+          {canEdit && release.items.length > 0 && (
+            <>
+              <span className="dot" aria-hidden="true">·</span>
+              <span title="Only approved changes go into the download and the email">
+                <strong>{approved}</strong> approved, {release.items.length - approved} in draft
+              </span>
+            </>
+          )}
         </p>
-        {canEdit && emailing && <ReleaseEmailPanel release={release} onClose={() => setEmailing(false)} />}
+        {canEdit && (
+          <span className="release-actions">
+            {canApprove && <ApproveAllButton release={release} onSaved={onChange} onError={setApproveError} />}
+            <a
+              className="button button-secondary"
+              href={`/email?release=${release.id}${product ? `&product=${product.id}` : ''}`}
+              target="_blank"
+              rel="noopener"
+              title="Opens in a new tab"
+            >
+              Email / download
+            </a>
+            <button
+              type="button"
+              className={editing ? 'button button-primary' : 'button button-secondary'}
+              onClick={() => (editing ? stopEditing() : setEditing(true))}
+            >
+              {editing ? 'Done editing' : 'Edit release'}
+            </button>
+          </span>
+        )}
+        </div>
+        {approveError && (
+          <p className="form-error" role="alert">
+            {approveError}
+          </p>
+        )}
         {editing && editingDetails ? (
           <ReleaseDetailsEditor
+            canDelete={canDelete}
             release={release}
             onSaved={onChange}
             onDeleted={onDeleted}
@@ -245,7 +394,7 @@ function ReleaseEntry({ release, items, filtering, canEdit, onChange, onDeleted 
                   Add a change
                 </button>
                 <CsvImportButton release={release} onSaved={onChange} />
-                <DeleteReleaseButton release={release} onDeleted={onDeleted} />
+                {canDelete && <DeleteReleaseButton release={release} onDeleted={onDeleted} />}
                 <span className="field-hint">Use Edit or Delete next to any change to update or remove just that one.</span>
               </div>
             )}
@@ -273,7 +422,8 @@ function ReleaseEntry({ release, items, filtering, canEdit, onChange, onDeleted 
       {editing ? (
         <section className="note-section">
           <h3 className="note-section-heading">Screenshot gallery</h3>
-          <ScreenshotManager releaseId={release.id} images={release.images} onSaved={onChange} label="Add to gallery" />
+          <p className="field-hint">Pictures and videos of the whole version, uploaded from your computer.</p>
+          <ScreenshotManager releaseId={release.id} images={release.images} onSaved={onChange} label="Upload to gallery" />
         </section>
       ) : (
         !filtering && <Screenshots images={release.images} />
@@ -288,6 +438,7 @@ function ReleaseEntry({ release, items, filtering, canEdit, onChange, onDeleted 
             items={categoryItems}
             forceExpanded={filtering || editing}
             canEdit={canEdit}
+            canApprove={canApprove}
             editingItemId={editingItemId}
             setEditingItemId={setEditingItemId}
             releaseId={release.id}

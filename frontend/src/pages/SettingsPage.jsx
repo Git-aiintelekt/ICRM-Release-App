@@ -1,10 +1,18 @@
-import { useCallback, useEffect, useState } from 'react';
+import { Fragment, useCallback, useEffect, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { downloadAuditLogCsv, getAuditLog, getUsers, updateUserAccess } from '../services/adminSettingsService';
+import { IntroText, PageIntro } from '../components/PageIntro';
+import EmailLogosTab from '../components/EmailLogos';
 import IntegrationsTab from '../components/IntegrationsTab';
+import MenuTab from '../components/MenuTab';
 import ProductsTab from '../components/ProductsTab';
+import ServerSettings from '../components/ServerSettings';
 import { Spinner } from '../components/Spinner';
+import { AccessEditor, AccessSummary } from '../components/UserAccess';
 import { useLocation } from '../lib/router';
+import { getIntegrationStatus } from '../services/integrationsService';
+import { canOpen } from '../lib/areas';
+import { AdminAreasEditor } from '../components/AdminAreas';
 
 const ACTION_LABELS = {
   LOGIN: 'Signed in',
@@ -51,6 +59,13 @@ const ACTION_FILTERS = [
   { value: 'PRODUCT_CHANGE', label: 'Product changes' },
 ];
 
+const ROLES = [
+  { value: 'superadmin', label: 'Super admin' },
+  { value: 'admin', label: 'Admin' },
+  { value: 'jira', label: 'Jira viewer' },
+  { value: 'user', label: 'User' },
+];
+
 const PAGE_SIZE = 50;
 
 function formatDateTime(value) {
@@ -89,8 +104,13 @@ function UsersTab() {
   const [error, setError] = useState(null);
   const [savingId, setSavingId] = useState(null);
   const [query, setQuery] = useState('');
+  const [configuring, setConfiguring] = useState(null); // the user whose products are being chosen
+  const [projectKeys, setProjectKeys] = useState([]);
 
   useEffect(() => {
+    getIntegrationStatus()
+      .then((status) => setProjectKeys(status.jira.projectKeys ?? []))
+      .catch(() => null); // without the list, products can still be assigned
     getUsers()
       .then(setUsers)
       .catch((err) => setError(err.message))
@@ -127,7 +147,7 @@ function UsersTab() {
     <>
       <div className="settings-toolbar">
         <input
-          type="search"
+          type="search" autoComplete="off"
           className="input search-input"
           placeholder="Search name or email…"
           aria-label="Search users"
@@ -135,7 +155,9 @@ function UsersTab() {
           onChange={(event) => setQuery(event.target.value)}
         />
         <p className="settings-hint">
-          Admins can always see Jira issues. Turn on <strong>Jira access</strong> for anyone else who should.
+          <strong>Super admin:</strong> everything. <strong>Admin:</strong> writes, edits and emails release notes, but doesn&apos;t approve them, and
+          opens the menus and Settings tabs chosen under <strong>Can see</strong>. <strong>User:</strong> reads release notes. <strong>Jira viewer:</strong> also sees the Jira and
+          repository pages. Users and Jira viewers see only the products and clients chosen under <strong>Can see</strong>.
         </p>
       </div>
       {error && (
@@ -150,8 +172,8 @@ function UsersTab() {
               <th scope="col">User</th>
               <th scope="col">Last sign-in</th>
               <th scope="col">Jira issues viewed</th>
-              <th scope="col">Jira access</th>
-              <th scope="col">Admin</th>
+              <th scope="col">Role</th>
+              <th scope="col">Can see</th>
               <th scope="col">Enabled</th>
             </tr>
           </thead>
@@ -159,8 +181,11 @@ function UsersTab() {
             {visible.map((u) => {
               const isMe = u.id === me.id;
               const busy = savingId === u.id;
+              // An admin with this tab manages users and Jira viewers; admins are a super admin's.
+              const locked = !me.isSuperAdmin && (u.role === 'admin' || u.role === 'superadmin');
               return (
-                <tr key={u.id} className={u.isEnabled ? undefined : 'row-muted'}>
+                <Fragment key={u.id}>
+                <tr className={u.isEnabled ? undefined : 'row-muted'}>
                   <td>
                     <div className="user-cell">
                       <span className="user-name">
@@ -182,30 +207,67 @@ function UsersTab() {
                     )}
                   </td>
                   <td>
-                    <Toggle
-                      checked={u.canViewJira}
-                      disabled={busy || u.isAdmin}
-                      label={`Jira access for ${u.username}`}
-                      onChange={(value) => change(u, { canViewJira: value })}
-                    />
+                    <select
+                      className="input role-select"
+                      value={u.role}
+                      disabled={busy || isMe || locked}
+                      aria-label={`Role of ${u.username}`}
+                      onChange={(event) => change(u, { role: event.target.value })}
+                    >
+                      {ROLES.filter((role) => me.isSuperAdmin || locked || role.value === 'jira' || role.value === 'user').map((role) => (
+                        <option key={role.value} value={role.value}>
+                          {role.label}
+                        </option>
+                      ))}
+                    </select>
                   </td>
                   <td>
-                    <Toggle
-                      checked={u.isAdmin}
-                      disabled={busy || isMe}
-                      label={`Admin access for ${u.username}`}
-                      onChange={(value) => change(u, { isAdmin: value })}
+                    <AccessSummary
+                      user={u}
+                      open={configuring === u.id}
+                      canConfigure={me.isSuperAdmin}
+                      onToggle={() => setConfiguring(configuring === u.id ? null : u.id)}
                     />
                   </td>
                   <td>
                     <Toggle
                       checked={u.isEnabled}
-                      disabled={busy || isMe}
+                      disabled={busy || isMe || locked}
                       label={`Account enabled for ${u.username}`}
                       onChange={(value) => change(u, { isEnabled: value })}
                     />
                   </td>
                 </tr>
+                {configuring === u.id && u.role === 'admin' && me.isSuperAdmin && (
+                  <tr>
+                    <td colSpan={6}>
+                      <AdminAreasEditor
+                        user={u}
+                        onCancel={() => setConfiguring(null)}
+                        onSaved={(updated) => {
+                          setUsers((current) => current.map((x) => (x.id === updated.id ? updated : x)));
+                          setConfiguring(null);
+                        }}
+                      />
+                    </td>
+                  </tr>
+                )}
+                {configuring === u.id && (u.role === 'user' || u.role === 'jira') && (
+                  <tr>
+                    <td colSpan={6}>
+                      <AccessEditor
+                        user={u}
+                        projectKeys={projectKeys}
+                        onCancel={() => setConfiguring(null)}
+                        onSaved={(updated) => {
+                          setUsers((current) => current.map((x) => (x.id === updated.id ? updated : x)));
+                          setConfiguring(null);
+                        }}
+                      />
+                    </td>
+                  </tr>
+                )}
+                </Fragment>
               );
             })}
             {visible.length === 0 && (
@@ -268,7 +330,7 @@ export function AuditTab() {
         </label>
         <label className="field">
           <span>User</span>
-          <input className="input" type="search" placeholder="Any email or user" value={filters.username} onChange={setFilter('username')} />
+          <input className="input" type="search" autoComplete="off" placeholder="Any email or user" value={filters.username} onChange={setFilter('username')} />
         </label>
         <label className="field">
           <span>From</span>
@@ -364,39 +426,43 @@ const TABS = [
   { id: 'audit', label: 'Audit log' },
   { id: 'products', label: 'Products' },
   { id: 'integrations', label: 'Integrations' },
+  { id: 'menu', label: 'Menu' },
+  { id: 'logos', label: 'Email logos' },
+  { id: 'server', label: 'Server settings' },
 ];
-const TAB_IDS = TABS.map((item) => item.id);
+// Admins open only the tabs a super admin gave them; the server refuses them the rest too.
+const tabsOf = (user) => TABS.filter((item) => canOpen(user, item.id));
 
-const tabFromHash = (hash) => (TAB_IDS.includes(hash.slice(1)) ? hash.slice(1) : 'users');
+const tabFromHash = (hash, tabs) => (tabs.find((item) => item.id === hash.slice(1)) ?? tabs[0]).id;
 
 function SettingsPage() {
   const { hash } = useLocation();
-  const [tab, setTab] = useState(() => tabFromHash(hash));
+  const { user } = useAuth();
+  const tabs = tabsOf(user);
+  const [tab, setTab] = useState(() => tabFromHash(hash, tabs));
   // Follow links to another tab while already on this page (e.g. /settings#integrations).
   const [seenHash, setSeenHash] = useState(hash);
   if (hash !== seenHash) {
     setSeenHash(hash);
-    setTab(tabFromHash(hash));
+    setTab(tabFromHash(hash, tabs));
   }
 
   const selectTab = (id) => {
     setTab(id);
-    window.history.replaceState(null, '', id === 'users' ? window.location.pathname : `#${id}`);
+    window.history.replaceState(null, '', id === tabs[0].id ? window.location.pathname : `#${id}`);
   };
 
   return (
     <div className="page settings-page">
-      <section className="page-hero">
-        <p className="eyebrow">Admin</p>
-        <h1>Settings</h1>
-        <p className="page-lede">
-          Choose which signed-in users can see Jira issues, review who signed in and what they opened, and check the Jira and
-          Bitbucket connections.
-        </p>
-      </section>
-
+      <PageIntro title="Settings">
+        <IntroText>
+          {user?.isSuperAdmin
+            ? 'Choose each user\'s role and which products and clients they see, review who signed in and what they opened, manage products and clients, check the Jira, Bitbucket and GitHub connections, and choose which pages the menu shows, and keep the logos for emails.'
+            : 'The settings a super admin gave you. For another tab, ask a super admin (Users & access).'}
+        </IntroText>
+      </PageIntro>
       <div className="tabs" role="tablist" aria-label="Settings sections">
-        {TABS.map((item) => (
+        {tabs.map((item) => (
           <button
             key={item.id}
             type="button"
@@ -417,6 +483,9 @@ function SettingsPage() {
         {tab === 'audit' && <AuditTab />}
         {tab === 'products' && <ProductsTab />}
         {tab === 'integrations' && <IntegrationsTab />}
+        {tab === 'menu' && <MenuTab />}
+        {tab === 'logos' && <EmailLogosTab />}
+        {tab === 'server' && <ServerSettings />}
       </div>
     </div>
   );

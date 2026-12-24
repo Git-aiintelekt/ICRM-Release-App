@@ -1,12 +1,112 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { ApiState } from './IntegrationUI';
 import { useApi } from '../lib/integrationData';
-import { getCredentials, saveCredentials } from '../services/integrationsService';
+import { getCredentials, revealCredential, saveCredentials } from '../services/integrationsService';
+import PasswordInput from './PasswordInput';
 
 const SOURCE_TEXT = { app: 'Saved here', env: 'From .env', null: 'Not set' };
 
 // JIRA_BASE_URL -> jiraBaseUrl, the key the server expects.
 const toKey = (name) => name.toLowerCase().replace(/_([a-z])/g, (_, c) => c.toUpperCase());
+
+// Shown in an empty box: what the field is for (the labels stay short so the three columns line up).
+const EMPTY_HINT = {
+  BITBUCKET_ACCESS_TOKEN: 'Optional: instead of email + API token',
+  GITHUB_TOKEN: 'Only for GitHub repositories',
+  ANTHROPIC_API_KEY: 'Turns on the AI assistant',
+};
+
+const SHOW_SECONDS = 30;
+
+const EyeIcon = ({ off }) => (
+  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
+    strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z" />
+    <circle cx="12" cy="12" r="3" />
+    {off && <line x1="3" y1="3" x2="21" y2="21" />}
+  </svg>
+);
+
+// A saved key: masked, with an eye that shows it in full after the admin re-enters their own password (audited),
+// for SHOW_SECONDS. It lives inside the connection <form>, so Enter here must not save the form.
+function SecretValue({ field, busy }) {
+  const [asking, setAsking] = useState(false);
+  const [password, setPassword] = useState('');
+  const [shown, setShown] = useState(null);
+  const [error, setError] = useState(null);
+  const [checking, setChecking] = useState(false);
+
+  useEffect(() => {
+    if (shown === null) return undefined;
+    const timer = setTimeout(() => setShown(null), SHOW_SECONDS * 1000);
+    return () => clearTimeout(timer);
+  }, [shown]);
+
+  const show = async () => {
+    if (!password) return;
+    setChecking(true);
+    setError(null);
+    try {
+      const { value } = await revealCredential(field.name, password);
+      setShown(value);
+      setAsking(false);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setChecking(false);
+      setPassword('');
+    }
+  };
+
+  const eye = () => {
+    if (shown !== null) {
+      setShown(null);
+    } else {
+      setAsking((open) => !open);
+      setError(null);
+    }
+  };
+
+  return (
+    <>
+      <span className={`input secret-masked${shown !== null ? ' secret-shown' : ''}`} aria-label={`${field.label}, saved`}>
+        <span className="secret-text">{shown ?? field.masked}</span>
+        <button
+          type="button"
+          className="secret-eye"
+          onClick={eye}
+          disabled={busy || checking}
+          title={shown !== null ? 'Hide' : 'Show the key (asks for your password)'}
+          aria-label={shown !== null ? `Hide ${field.label}` : `Show ${field.label}`}
+        >
+          <EyeIcon off={shown !== null} />
+        </button>
+      </span>
+      {asking && (
+        <span className="secret-ask">
+          <PasswordInput
+            value={password}
+            onChange={(event) => setPassword(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') {
+                event.preventDefault();
+                show();
+              }
+            }}
+            placeholder="Your sign-in password, to show it"
+            autoComplete="current-password"
+            autoFocus
+          />
+          <button type="button" className="grid-btn grid-btn-primary" onClick={show} disabled={!password || checking}>
+            {checking ? '…' : 'Show'}
+          </button>
+          {error && <span className="form-error">{error}</span>}
+        </span>
+      )}
+      {shown !== null && <span className="cell-sub secret-note">Shown for {SHOW_SECONDS} seconds; viewing is in the audit log.</span>}
+    </>
+  );
+}
 
 function ConnectionForm({ fields, saved, setSaved, onSaved }) {
   const [values, setValues] = useState(() =>
@@ -14,6 +114,22 @@ function ConnectionForm({ fields, saved, setSaved, onSaved }) {
   );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
+  // Saved secrets being replaced: their masked value turns into an empty box.
+  const [editing, setEditing] = useState(() => new Set());
+  const startEdit = (name) => setEditing((s) => new Set(s).add(name));
+  const cancelEdit = (name) => {
+    setEditing((s) => {
+      const next = new Set(s);
+      next.delete(name);
+      return next;
+    });
+    setValues((v) => ({ ...v, [name]: '' }));
+  };
+  const remove = (f) => {
+    if (window.confirm(`Remove the saved ${f.label}? ${f.label} then comes from .env, if it is set there.`)) {
+      send({ [toKey(f.name)]: null });
+    }
+  };
 
   const send = async (changes) => {
     setBusy(true);
@@ -49,27 +165,43 @@ function ConnectionForm({ fields, saved, setSaved, onSaved }) {
     <form className="connection-form" onSubmit={submit}>
       {fields.map((f) => (
         <label key={f.name} className="field">
-          <span>
+          <span className="connection-label" title={f.label}>
             {f.label} <span className={`connection-source source-${f.source ?? 'none'}`}>{SOURCE_TEXT[f.source]}</span>
           </span>
-          <input
-            className="input"
-            type={f.secret ? 'password' : 'text'}
-            value={values[f.name]}
-            onChange={(event) => setValues((v) => ({ ...v, [f.name]: event.target.value }))}
-            placeholder={f.secret && f.source ? 'Saved; leave blank to keep it' : ''}
-            autoComplete="off"
-            spellCheck={false}
-          />
-          {f.secret && f.source === 'app' && (
-            <button
-              type="button"
-              className="link-button connection-clear"
-              disabled={busy}
-              onClick={() => send({ [toKey(f.name)]: null })}
-            >
-              Remove the saved token
-            </button>
+          {f.secret && f.masked && !editing.has(f.name) ? (
+            <span className="secret-row secret-row-wrap">
+              <SecretValue field={f} busy={busy} />
+              <button type="button" className="grid-btn" onClick={() => startEdit(f.name)} disabled={busy}>
+                Edit
+              </button>
+              {f.source === 'app' ? (
+                <button type="button" className="grid-btn grid-btn-danger" onClick={() => remove(f)} disabled={busy}>
+                  Remove
+                </button>
+              ) : (
+                <span className="secret-env" title="Set in the server's .env file: change or remove it there, or Edit to save one here instead">
+                  .env
+                </span>
+              )}
+            </span>
+          ) : (
+            <span className="secret-row">
+              <input
+                className="input"
+                type={f.secret ? 'password' : 'text'}
+                value={values[f.name]}
+                onChange={(event) => setValues((v) => ({ ...v, [f.name]: event.target.value }))}
+                placeholder={f.secret && f.masked ? 'Paste the new token' : (EMPTY_HINT[f.name] ?? '')}
+                autoComplete="off"
+                spellCheck={false}
+                autoFocus={editing.has(f.name)}
+              />
+              {editing.has(f.name) && (
+                <button type="button" className="grid-btn" onClick={() => cancelEdit(f.name)} disabled={busy}>
+                  Cancel
+                </button>
+              )}
+            </span>
           )}
         </label>
       ))}
@@ -88,8 +220,8 @@ function ConnectionForm({ fields, saved, setSaved, onSaved }) {
   );
 }
 
-// Settings → Integrations: the Jira / Bitbucket accounts and tokens. Saved on the server, encrypted; a token is
-// never shown again once saved. A value saved here replaces the .env value; an empty field falls back to .env.
+// Settings → Integrations: the Jira / Bitbucket / GitHub accounts and tokens. Saved on the server, encrypted; a token is
+// never sent to the browser: a saved one shows masked (dots and its last 4 characters), with Edit and Remove. A value saved here replaces the .env value; an empty field falls back to .env.
 function ConnectionSettings({ onChange }) {
   const credentials = useApi(() => getCredentials(), []);
   // Kept here: the form starts afresh with the saved values after each save.

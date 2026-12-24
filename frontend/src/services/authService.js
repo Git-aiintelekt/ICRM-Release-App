@@ -9,10 +9,19 @@ export function getAuthOptions() {
   return apiFetch('/api/auth/options');
 }
 
-export function register(email, password, displayName) {
+// Sign-up: a code is emailed to the address, the right code gives a signupToken, and that creates the account.
+export function requestSignupCode(email) {
+  return apiFetch('/api/auth/register/code', { method: 'POST', json: { email } });
+}
+
+export function verifySignupCode(email, code) {
+  return apiFetch('/api/auth/register/verify', { method: 'POST', json: { email, code } });
+}
+
+export function register(signupToken, password, displayName) {
   return apiFetch('/api/auth/register', {
     method: 'POST',
-    json: { email, password, displayName: displayName || null },
+    json: { signupToken, password, displayName: displayName || null },
   });
 }
 

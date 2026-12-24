@@ -12,7 +12,7 @@ from django.db import transaction
 from django.test import Client, override_settings
 
 from accounts.models import AppUser
-from accounts.tokens import create_reset_token, create_token
+from accounts.tokens import create_reset_token, create_signup_token, create_token
 from releases.models import ReleaseVersion
 from releases.services.latest import version_key
 
@@ -39,7 +39,7 @@ class Rollback(Exception):
 
 image_dir = Path(settings.IMAGE_DIR)
 files_before = set(image_dir.iterdir()) if image_dir.exists() else set()
-admin_user = AppUser.objects.get(username="releasemanager")
+admin_user = AppUser.objects.get(username="admin")
 H = {"HTTP_HOST": "localhost"}
 admin = Client(**H, HTTP_AUTHORIZATION=f"Bearer {create_token(admin_user.id)}")
 anon = Client(**H)
@@ -48,6 +48,7 @@ baseline = 0  # number of checks that existed before the integrations were added
 
 try:
     with transaction.atomic():
+        admin_user.set_role("superadmin")  # the script checks every endpoint; undone by the rollback
         # A plain (non-admin) user for the permission checks; removed by the rollback.
         other_user = AppUser.objects.create_user("smoke.plain@example.com", "smoke-plain-1", email="smoke.plain@example.com")
         plain = Client(**H, HTTP_AUTHORIZATION=f"Bearer {create_token(other_user.id)}")
@@ -56,12 +57,16 @@ try:
         check("health", anon.get("/api/health"), 200)
         check("auth options", anon.get("/api/auth/options"), 200)
         with override_settings(ALLOW_REGISTRATION=True, REGISTRATION_EMAIL_DOMAINS=["aiintelekt.com"]):
-            check("register outside the allowed domains -> 400", anon.post("/api/auth/register", {"email": "smoke.test@example.com", "password": "smoke-pass-1"}, content_type=J), 400)
+            check("register outside the allowed domains -> 400", anon.post("/api/auth/register/code", {"email": "smoke.test@example.com"}, content_type=J), 400)
         with override_settings(ALLOW_REGISTRATION=False):
-            check("register while sign-up is closed -> 403", anon.post("/api/auth/register", {"email": "smoke.test@example.com", "password": "smoke-pass-1"}, content_type=J), 403)
+            check("register while sign-up is closed -> 403", anon.post("/api/auth/register/code", {"email": "smoke.test@example.com"}, content_type=J), 403)
         with override_settings(ALLOW_REGISTRATION=True, REGISTRATION_EMAIL_DOMAINS=[]):
-            check("register new account", anon.post("/api/auth/register", {"email": "smoke.test@example.com", "password": "smoke-pass-1", "displayName": "Smoke"}, content_type=J), 201)
-            check("register duplicate -> 409", anon.post("/api/auth/register", {"email": "smoke.test@example.com", "password": "smoke-pass-1"}, content_type=J), 409)
+            # The emailed code itself is covered by the unit tests: no email is sent from here.
+            check("register with a wrong code -> 400", anon.post("/api/auth/register/verify", {"email": "smoke.test@example.com", "code": "000000"}, content_type=J), 400)
+            check("register without a confirmed email -> 400", anon.post("/api/auth/register", {"signupToken": "x.y", "password": "smoke-pass-1"}, content_type=J), 400)
+            confirmed = create_signup_token("smoke.test@example.com")
+            check("register new account", anon.post("/api/auth/register", {"signupToken": confirmed, "password": "smoke-pass-1", "displayName": "Smoke"}, content_type=J), 201)
+            check("register duplicate -> 409", anon.post("/api/auth/register", {"signupToken": confirmed, "password": "smoke-pass-1"}, content_type=J), 409)
         body = check("login new account", anon.post("/api/auth/login", {"email": "SMOKE.test@example.com ", "password": "smoke-pass-1"}, content_type=J), 200)
         signed_in = Client(**H, HTTP_AUTHORIZATION=f"Bearer {body['token']}")
         check("me with its token", signed_in.get("/api/auth/me"), 200)
@@ -93,11 +98,11 @@ try:
         check("users list", admin.get("/api/admin/users"), 200)
         check("audit log CSV", admin.get("/api/admin/audit-log.csv?action=LOGIN"), 200)
         check("audit log CSV, non-admin -> 403", plain.get("/api/admin/audit-log.csv"), 403)
-        body = check("grant Jira to user", admin.patch(f"/api/admin/users/{other_user.id}", {"canViewJira": True}, content_type=J), 200)
+        body = check("grant Jira to user", admin.patch(f"/api/admin/users/{other_user.id}", {"role": "jira"}, content_type=J), 200)
         assert body["canViewJira"] is True
         check("that user can now open Jira", plain.get("/api/jira-issues"), 200)
-        check("revoke Jira again", admin.patch(f"/api/admin/users/{other_user.id}", {"canViewJira": False}, content_type=J), 200)
-        check("cannot remove own admin -> 400", admin.patch(f"/api/admin/users/{admin_user.id}", {"isAdmin": False}, content_type=J), 400)
+        check("revoke Jira again", admin.patch(f"/api/admin/users/{other_user.id}", {"role": "user"}, content_type=J), 200)
+        check("cannot remove own admin -> 400", admin.patch(f"/api/admin/users/{admin_user.id}", {"role": "user"}, content_type=J), 400)
         body = check("audit log filtered", admin.get("/api/admin/audit-log?action=JIRA&limit=5"), 200)
         assert body["total"] >= 2, body
         check("audit log unknown action -> 400", admin.get("/api/admin/audit-log?action=NOPE"), 400)

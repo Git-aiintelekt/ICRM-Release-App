@@ -1,9 +1,11 @@
 import { useState } from 'react';
-import { ApiState, HeroStats, JiraKeyLinks, NotConfigured, Pager } from '../components/IntegrationUI';
+import { IntroText, PageIntro } from '../components/PageIntro';
+import { ApiState, JiraKeyLinks, NotConfigured, Pager } from '../components/IntegrationUI';
 import { BranchEditor } from '../components/ScopeEditors';
 import { useAuth } from '../context/AuthContext';
 import { formatDateTime, useApi } from '../lib/integrationData';
 import { getCommits, getIntegrationStatus, getPullRequests } from '../services/integrationsService';
+import { canOpen } from '../lib/areas';
 
 const PR_STATES = [
   { value: '', label: 'All states' },
@@ -178,23 +180,19 @@ function CommitsPage({ search = '' }) {
 
   return (
     <div className="page">
-      <section className="page-hero page-hero-split">
-        <div className="hero-text">
-          <p className="eyebrow">Engineering</p>
-          <h1>Commits &amp; pull requests</h1>
-          <p className="page-lede">Recent Bitbucket activity, linked to Jira tickets by the keys in commit messages.</p>
-        </div>
-        {status.data && (
-          <HeroStats
-            items={[
+      <PageIntro title="Commits & pull requests">
+        <IntroText
+          stats={
+            status.data && [
               { label: 'Repositories', value: repositories.length, sub: status.data.bitbucket.workspace ?? undefined },
               { label: 'Jira projects', value: status.data.jira.projectKeys?.length ?? 0, sub: status.data.jira.projectKeys?.join(', ') },
-            ]}
-          />
-        )}
-      </section>
-
-      <div className="tabs" role="tablist" aria-label="Bitbucket activity">
+            ]
+          }
+        >
+          Recent Bitbucket and GitHub activity, linked to Jira tickets by the keys in commit messages.
+        </IntroText>
+      </PageIntro>
+      <div className="tabs" role="tablist" aria-label="Repository activity">
         {[
           ['commits', 'Commits'],
           ['pullrequests', 'Pull requests'],
@@ -214,14 +212,14 @@ function CommitsPage({ search = '' }) {
 
       <ApiState state={status} service="bitbucket" loadingText="Loading…">
         {(data) =>
-          !data.bitbucket.configured ? (
+          !data.bitbucket.configured && !data.github?.configured ? (
             <NotConfigured
               service="bitbucket"
-              message={`Bitbucket is not configured. Missing: ${data.bitbucket.missingSettings.join(', ')}.`}
+              message={`Neither Bitbucket nor GitHub is configured. Bitbucket is missing: ${data.bitbucket.missingSettings.join(', ')}; GitHub needs a token.`}
             />
           ) : !slug ? (
             <p className="status-text">
-              No repositories are linked to {data.product.label} yet. An admin adds them on the Bitbucket page.
+              No repositories are linked to {data.product.label} yet. An admin adds them on the Repositories page.
             </p>
           ) : (
             <>
@@ -266,7 +264,7 @@ function CommitsPage({ search = '' }) {
                     <span>Branch (empty = all branches)</span>
                     <input
                       className="input"
-                      type="search"
+                      type="search" autoComplete="off"
                       placeholder="e.g. icrm_release_10_9_0"
                       value={branchInput}
                       maxLength={200}
@@ -295,12 +293,12 @@ function CommitsPage({ search = '' }) {
                   {tab === 'pullrequests' && ' Pull requests into these branches.'}
                 </p>
               )}
-              {user?.isAdmin && (
+              {canOpen(user, 'integrations') && (
                 <button type="button" className="link-button" onClick={() => setManaging((open) => !open)} aria-expanded={managing}>
                   {managing ? 'Done adding / removing branches' : `Add / remove branches of ${slug}`}
                 </button>
               )}
-              {user?.isAdmin && managing && (
+              {canOpen(user, 'integrations') && managing && (
                 <div className="edit-panel">
                   <BranchEditor status={data} slug={slug} onChange={status.reload} />
                 </div>

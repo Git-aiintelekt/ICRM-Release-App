@@ -10,6 +10,8 @@ import urllib.error
 import urllib.parse
 from email.message import Message
 
+from accounts import areas
+
 TEST_SETTINGS = {
     "JIRA_BASE_URL": "https://jira.test",
     "JIRA_CLOUD_ID": "",
@@ -26,6 +28,8 @@ TEST_SETTINGS = {
     "BITBUCKET_EMAIL": "bot@example.test",
     "BITBUCKET_API_TOKEN": "bb-secret-token-456",
     "BITBUCKET_ACCESS_TOKEN": "",
+    "GITHUB_API_URL": "https://gh.test",
+    "GITHUB_TOKEN": "",
     "INTEGRATION_CACHE_SECONDS": 300,
     "INTEGRATION_TIMEOUT_SECONDS": 5,
 }
@@ -103,11 +107,13 @@ class FakeProduct:
 
 
 class FakeUser:
-    def __init__(self, *, admin=False, jira=False, id=7, username="tester@example.test"):
+    def __init__(self, *, admin=False, superadmin=None, jira=False, id=7, username="tester@example.test"):
         self.id = id
         self.username = username
         self.is_admin = admin
+        self.is_super_admin = admin if superadmin is None else superadmin  # admin=True alone: may do everything
         self.can_view_jira = admin or jira
+        self.admin_areas = areas.DEFAULT
         self.is_authenticated = True
         self.is_active = True
         self.must_change_password = False

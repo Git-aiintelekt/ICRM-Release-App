@@ -20,6 +20,8 @@ function query(params) {
 export const getIntegrationStatus = (productId) =>
   apiFetch(`${BASE}/status`, productId ? { headers: { 'X-Product': String(productId) } } : undefined);
 export const refreshIntegrations = () => apiFetch(`${BASE}/refresh`, { method: 'POST' });
+// Forget the saved Jira / Bitbucket / GitHub answers (Clear cache & refresh): Jira viewers and admins.
+export const clearIntegrationCache = () => apiFetch(`${BASE}/cache/clear`, { method: 'POST' });
 // Admins: limit every screen to chosen branches (kind BRANCH + repository) or Jira fix versions (kind FIX_VERSION).
 export const addScope = ({ kind, repository, value }) =>
   apiFetch(`${BASE}/scope`, { method: 'POST', json: { kind, repository, value } });
@@ -48,3 +50,6 @@ export const getPullRequests = (slug, { state, branch, page = 1, limit = 25 } = 
 export const getCredentials = () => apiFetch(`${BASE}/credentials`);
 // { jiraBaseUrl: '...', jiraApiToken: '...' }: only the settings to change; '' or null removes a saved value.
 export const saveCredentials = (changes) => apiFetch(`${BASE}/credentials`, { method: 'PUT', json: changes });
+// One saved key in full: needs the admin's own password; audited.
+export const revealCredential = (name, password) =>
+  apiFetch(`${BASE}/credentials/reveal`, { method: 'POST', json: { name, password } });

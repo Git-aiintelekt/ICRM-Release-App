@@ -2,7 +2,8 @@ import { useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { SAMPLE_DOC_URL } from '../lib/releaseFormat';
 import { getReleases } from '../services/releaseService';
-import UploadPage from './UploadPage';
+import UploadPage, { SHOW_FILE_UPLOAD } from './UploadPage';
+import { canOpen } from '../lib/areas';
 
 function download(fileName, type, text) {
   const url = URL.createObjectURL(new Blob([text], { type }));
@@ -30,7 +31,7 @@ function toCsv(releases) {
 }
 
 // Export: release notes as JSON/CSV (from the same /api/releases the Release Notes page reads) and the
-// sample Word document. Nothing here changes data.
+// sample Word document while file upload is shown. Nothing here changes data.
 function ExportPanel() {
   const [busy, setBusy] = useState(null);
   const [error, setError] = useState(null);
@@ -42,9 +43,9 @@ function ExportPanel() {
     try {
       const releases = await getReleases();
       if (format === 'json') {
-        download(`icrm-release-notes-${stamp}.json`, 'application/json', JSON.stringify(releases, null, 2));
+        download(`c360-release-notes-${stamp}.json`, 'application/json', JSON.stringify(releases, null, 2));
       } else {
-        download(`icrm-release-notes-${stamp}.csv`, 'text/csv;charset=utf-8', toCsv(releases));
+        download(`c360-release-notes-${stamp}.csv`, 'text/csv;charset=utf-8', toCsv(releases));
       }
     } catch (err) {
       setError(err.message);
@@ -69,21 +70,23 @@ function ExportPanel() {
         <button type="button" className="button button-secondary" disabled={busy !== null} onClick={() => exportAs('csv')}>
           {busy === 'csv' ? 'Preparing…' : 'Release changes (CSV)'}
         </button>
-        <a className="button button-ghost" href={SAMPLE_DOC_URL} download>
-          Sample Word document
-        </a>
+        {SHOW_FILE_UPLOAD && (
+          <a className="button button-ghost" href={SAMPLE_DOC_URL} download>
+            Sample Word document
+          </a>
+        )}
       </div>
     </section>
   );
 }
 
-// Import / Export: the existing Word upload, unchanged, followed by the export options.
+// Import / Export: drafting a version from its release branch, followed by the export options.
 function ImportExportPage() {
   const { user } = useAuth();
   return (
     <>
       <UploadPage />
-      {user?.isAdmin && <ExportPanel />}
+      {canOpen(user, 'import') && <ExportPanel />}
     </>
   );
 }

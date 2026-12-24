@@ -1,26 +1,35 @@
-import { useState } from 'react';
+import { Suspense, lazy } from 'react';
 import AccessGate from './components/AccessGate';
-import AppSidebar from './components/AppSidebar';
 import SiteHeader from './components/SiteHeader';
+import SideMenu from './components/SideMenu';
+import TopMenu from './components/TopMenu';
+import { useWideScreen } from './lib/useWideScreen';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { ProductProvider, useProduct } from './context/ProductContext';
-import { isPublicPath } from './lib/navigation';
-import { useLocation } from './lib/router';
-import AuditLogPage from './pages/AuditLogPage';
-import BitbucketPage from './pages/BitbucketPage';
+import { canOpen } from './lib/areas';
+import { isPublicPath, isTurnedOff, mayOpen, publicKeyOf } from './lib/navigation';
+import { Link, useLocation } from './lib/router';
+import { usePublicInfo } from './lib/usePublicInfo';
 import ChangePasswordPage from './pages/ChangePasswordPage';
-import CommitsPage from './pages/CommitsPage';
-import DashboardPage from './pages/DashboardPage';
-import ForgotPasswordPage from './pages/ForgotPasswordPage';
-import ImportExportPage from './pages/ImportExportPage';
-import JiraPage from './pages/JiraPage';
 import LoginPage from './pages/LoginPage';
 import ReleasesPage from './pages/ReleasesPage';
-import ResetPasswordPage from './pages/ResetPasswordPage';
-import SettingsPage from './pages/SettingsPage';
 import './App.css';
 
-const canViewJira = (user) => user.canViewJira;
+// Sign-in, Release Notes (the home and public page) and the password change load with the app; every other page,
+// and the Release assistant, only when first opened, so the first visit downloads far less.
+const AuditLogPage = lazy(() => import('./pages/AuditLogPage'));
+const BitbucketPage = lazy(() => import('./pages/BitbucketPage'));
+const CommitsPage = lazy(() => import('./pages/CommitsPage'));
+const DashboardPage = lazy(() => import('./pages/DashboardPage'));
+const EmailPage = lazy(() => import('./pages/EmailPage'));
+const ForgotPasswordPage = lazy(() => import('./pages/ForgotPasswordPage'));
+const ImportExportPage = lazy(() => import('./pages/ImportExportPage'));
+const JiraPage = lazy(() => import('./pages/JiraPage'));
+const ResetPasswordPage = lazy(() => import('./pages/ResetPasswordPage'));
+const SensitivePage = lazy(() => import('./pages/SensitivePage'));
+const SettingsPage = lazy(() => import('./pages/SettingsPage'));
+const AssistantChat = lazy(() => import('./components/AssistantChat'));
+
 const isAdmin = (user) => user.isAdmin;
 
 function Gated({ allowed, path, title, children }) {
@@ -50,6 +59,29 @@ function CurrentPage({ pathname, search }) {
   if (user?.mustChangePassword) {
     return <ChangePasswordPage />;
   }
+  // A page an admin turned off on Settings → Menu: closed for everyone, also by its address.
+  if (isTurnedOff(user, pathname)) {
+    return (
+      <div className="page">
+        <section className="page-hero">
+          <h1>This page is turned off</h1>
+          <p className="page-lede">
+            An admin turned it off for everyone.{canOpen(user, 'menu') ? ' Turn it back on in Settings → Menu.' : ''}
+          </p>
+          <div className="hero-actions">
+            <Link to="/" className="button button-primary">
+              Go to Release Notes
+            </Link>
+            {canOpen(user, 'menu') && (
+              <Link to="/settings#menu" className="button button-secondary">
+                Settings → Menu
+              </Link>
+            )}
+          </div>
+        </section>
+      </div>
+    );
+  }
   switch (pathname) {
     case '/login':
       return <LoginPage search={search} />;
@@ -62,37 +94,49 @@ function CurrentPage({ pathname, search }) {
       return <ImportExportPage />;
     case '/dashboard':
       return (
-        <Gated allowed={canViewJira} path="/dashboard" title="Jira access required">
+        <Gated allowed={mayOpen('/dashboard')} path="/dashboard" title="Jira access required">
           <DashboardPage />
         </Gated>
       );
     case '/jira':
       return (
-        <Gated allowed={canViewJira} path="/jira" title="Jira access required">
+        <Gated allowed={mayOpen('/jira')} path="/jira" title="Jira access required">
           <JiraPage search={search} />
         </Gated>
       );
     case '/bitbucket':
       return (
-        <Gated allowed={canViewJira} path="/bitbucket" title="Jira access required">
+        <Gated allowed={mayOpen('/bitbucket')} path="/bitbucket" title="Jira access required">
           <BitbucketPage />
         </Gated>
       );
     case '/commits':
       return (
-        <Gated allowed={canViewJira} path="/commits" title="Jira access required">
+        <Gated allowed={mayOpen('/commits')} path="/commits" title="Jira access required">
           <CommitsPage search={search} />
         </Gated>
       );
     case '/audit':
       return (
-        <Gated allowed={isAdmin} path="/audit" title="Admin access required">
+        <Gated allowed={mayOpen('/audit')} path="/audit" title="Admin access required">
           <AuditLogPage />
+        </Gated>
+      );
+    case '/email':
+      return (
+        <Gated allowed={isAdmin} path={`/email${search}`} title="Admin access required">
+          <EmailPage search={search} />
+        </Gated>
+      );
+    case '/sensitive':
+      return (
+        <Gated allowed={isAdmin} path="/sensitive" title="Admin access required">
+          <SensitivePage search={search} />
         </Gated>
       );
     case '/settings':
       return (
-        <Gated allowed={isAdmin} path="/settings" title="Admin access required">
+        <Gated allowed={mayOpen('/settings')} path="/settings" title="Admin access required">
           <SettingsPage />
         </Gated>
       );
@@ -106,25 +150,33 @@ function CurrentPage({ pathname, search }) {
 function Shell({ pathname, search }) {
   const { user } = useAuth();
   const { product } = useProduct();
-  const [menuOpen, setMenuOpen] = useState(false);
+  const wide = useWideScreen();
   const publicPage = isPublicPath(pathname);
+  const publicInfo = usePublicInfo(publicKeyOf(pathname), publicPage);
+  const showMenu = Boolean(user && !user.mustChangePassword && !publicPage);
   return (
     <>
-      <SiteHeader
-        pathname={pathname}
-        publicPage={publicPage}
-        menuOpen={menuOpen}
-        onToggleMenu={() => setMenuOpen((open) => !open)}
-      />
-      <div className="app-shell">
-        {user && !user.mustChangePassword && !publicPage && (
-          <AppSidebar pathname={pathname} open={menuOpen} onClose={() => setMenuOpen(false)} />
-        )}
-        <main className="site-main">
-          {/* A new product: the page starts over, so everything on it is loaded for that product. */}
+      {showMenu && wide ? (
+        <SideMenu pathname={pathname} />
+      ) : (
+        <>
+          {showMenu && <TopMenu pathname={pathname} />}
+          <SiteHeader pathname={pathname} publicPage={publicPage} belowMenu={showMenu} />
+        </>
+      )}
+      <main className={showMenu ? 'site-main menu-main' : 'site-main'}>
+        {/* A new product: the page starts over, so everything on it is loaded for that product. */}
+        <Suspense fallback={<p className="status-text page">Loading…</p>}>
           <CurrentPage key={product?.id ?? 'none'} pathname={pathname} search={search} />
-        </main>
-      </div>
+        </Suspense>
+      </main>
+      {showMenu && <footer className="site-footer">Release Manager</footer>}
+      {/* The robot assistant, unless an admin turned it off (Settings → Menu). On the public page it knows only that page. */}
+      {(publicPage ? publicInfo?.robot : showMenu && !user.hiddenMenus?.includes('robot')) && (
+        <Suspense fallback={null}>
+          <AssistantChat key={publicPage ? 'public' : 'app'} publicPath={publicPage ? pathname : null} publicLabel={publicInfo?.label} />
+        </Suspense>
+      )}
     </>
   );
 }

@@ -1,0 +1,5 @@
+﻿Category,Jira ID,Title,Description
+New,CT-401,Bulk edit for customer records,"Select several customers and change owner, segment or status in one step."
+Improved,CT-405,Faster customer search,Search results load about twice as fast.
+Fixed,CT-377,Phone numbers with an extension are accepted,
+Security,CT-410,Idle sessions end after 30 minutes,

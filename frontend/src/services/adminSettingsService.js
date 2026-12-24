@@ -1,11 +1,26 @@
 import { ApiError, apiFetch, getToken } from './apiClient';
 
+// [{ title, rows: [{ name, purpose, value, fromEnv }] }]: the server's settings in use; secrets only as set / not set.
+export function getServerSettings() {
+  return apiFetch('/api/admin/server-settings');
+}
+
 export function getUsers() {
   return apiFetch('/api/admin/users');
 }
 
 export function updateUserAccess(userId, changes) {
   return apiFetch(`/api/admin/users/${userId}`, { method: 'PATCH', json: changes });
+}
+
+// products: [{ productId, projects }]: everything this user or Jira viewer may see (replaces what was assigned).
+export function updateUserProducts(userId, products) {
+  return apiFetch(`/api/admin/users/${userId}/products`, { method: 'PUT', json: { products } });
+}
+
+// areas: ['dashboard', …]: every menu and Settings tab this admin opens (replaces what was chosen).
+export function updateAdminAreas(userId, areas) {
+  return apiFetch(`/api/admin/users/${userId}/areas`, { method: 'PUT', json: { areas } });
 }
 
 function auditParams({ action, username, from, to }, params = new URLSearchParams()) {

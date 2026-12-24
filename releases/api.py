@@ -3,11 +3,15 @@
 Signed in: GET /api/releases, /api/releases/<id>, /api/releases/version/<version>, /api/release-images/<id>
 Public:   GET /api/public/releases, /api/public/releases/version/<version>, /api/public/release-images/<id>,
           /api/public/product, only while PUBLIC_RELEASE_NOTES=true (404 otherwise): the same release notes without Jira
-          numbers, for the public page. ?key=<the product's public key> picks the product or client (never its id).
+          numbers, for the public page, and POST /api/public/assistant/ask, its robot. ?key=<the product's public key> picks the product or client (never its id).
 Admins:   POST /api/admin/releases/parse (read a .docx or .csv, save nothing), POST /api/admin/releases (publish),
           and the edit endpoints below; POST /api/admin/releases/<id>/items/import adds a CSV's changes to a version. Every edit returns the whole updated release.
-          GET /api/admin/releases/<id>/notes-file and POST /api/admin/releases/<id>/email: one release's notes as an
-          HTML file, downloaded or emailed as an attachment.
+          GET /api/admin/releases/<id>/notes-file and POST /api/admin/releases/<id>/email: one release's notes as a
+          Word document, downloaded or emailed as an attachment, with its approved changes only.
+          GET/POST /api/admin/email-logos, DELETE .../<id> and GET .../<id>/image: the logos an email can have on top.
+          POST /api/admin/release-items/<id>/approval and /api/admin/releases/<id>/approval {approved} (super admins): approve one
+          change or all of them, or move them back to draft.
+          POST /api/admin/release-items/<id>/safe {safe}: show a change that was hidden for sensitive information.
 Products: GET /api/products (signed in; the header's product and client pickers); admins POST /api/admin/products
           (with parentId: a client of that product), DELETE /api/admin/products/<id> and POST
           /api/admin/products/<id>/public-key (a new public link; the old one stops working). Every release call
@@ -16,6 +20,7 @@ Products: GET /api/products (signed in; the header's product and client pickers)
 import logging
 import re
 import smtplib
+from pathlib import Path
 
 from django.conf import settings
 from django.db import IntegrityError, transaction
@@ -30,27 +35,40 @@ from rest_framework.response import Response
 
 from audit import models as audit
 from audit.service import record
+from accounts.areas import can_open
 from accounts.authentication import BearerTokenAuthentication
-from config.api import CamelCaseJSONParser, IsAdmin, IsSignedIn, NotFound, PublicReadThrottle, bad_request, not_found
+from config.api import (AiThrottle, AssistantThrottle, CamelCaseJSONParser, CanOpen, IsAdmin, IsSignedIn, IsSuperAdmin, NotFound,
+                        PublicReadThrottle, bad_request, not_found)
 from config.mail import delivery_mode
-from integrations import release_generator, release_sync
+from integrations import release_generator, release_sync, scope
+from integrations.models import ROBOT_MENU
 
-from . import products
-from .models import CATEGORY_ORDER, Category, Product, ReleaseImage, ReleaseItem, ReleaseUpload, ReleaseVersion, Status
+from . import access, products
+from .models import CATEGORY_ORDER, Category, EmailContact, EmailLogo, EmailTemplate, Product, ReleaseImage, ReleaseItem, ReleaseUpload, ReleaseVersion, Status
 from .models import new_public_key as new_key
-from .services import image_store, release_email
-from .services.csv_parser import CsvParseError, parse_csv
+from .services import ai_assistant, app_assistant, image_store, release_docx, release_email, sensitive
+from .services.csv_parser import NO_VERSION, CsvParseError, parse_csv
 from .services.docx_parser import MAX_BYTES, DocxParseError, parse_docx
 from .services.latest import refresh_latest
-from .services.release_json import all_releases_json, one_release_json, public_release_json
+from .services.release_json import all_releases_json, one_release_json, public_release_json, visible
 
 log = logging.getLogger(__name__)
 
 MAX_IMAGES = 40
 MAX_RECIPIENTS = 20
+MAX_LOGOS, MAX_LOGO_BYTES = 50, 1024 * 1024
+# Files an admin attaches to a release notes email, besides the notes themselves.
+MAX_EMAIL_FILES, MAX_EMAIL_FILES_BYTES = 5, 15 * 1024 * 1024
+EMAIL_FILE_TYPES = {".pdf", ".doc", ".docx", ".xls", ".xlsx", ".csv", ".ppt", ".pptx", ".txt", ".png", ".jpg", ".jpeg",
+                    ".gif", ".zip"}
 VERSION_PATTERN = r"^[0-9A-Za-z][0-9A-Za-z._-]*$"
 EXISTING_VERSION = ("{product} version {version} already exists. An upload can only add a new version: edit, add or delete its "
                     "changes on the Release Notes page, or delete the whole version first and upload it again.")
+
+
+HIDDEN_VERSION = ("{product} version {version} is hidden because its release branch was removed, and its saved notes are kept. "
+                  "Only a super admin can publish it again (that replaces the saved notes), or add the branch back on "
+                  "the Repositories page to show them.")
 
 
 # ---- Signed in: every user who has signed in reads the release notes ----
@@ -58,39 +76,70 @@ EXISTING_VERSION = ("{product} version {version} already exists. An upload can o
 @api_view(["GET"])
 @permission_classes([IsSignedIn])
 def list_releases(request):
+    """Changes with unchecked sensitive information are left out; ?hidden=1 includes them, marked, for admins."""
     product = products.from_request(request)
     release_sync.sync_in_background(product)  # new Jira issues on the release branches show on the next view
-    return Response(all_releases_json(product))
+    include = request.query_params.get("hidden") == "1" and bool(getattr(request.user, "is_admin", False))
+    return Response(access.limit_releases(all_releases_json(product, include_hidden=include),
+                                          access.projects_for(request.user, product)))
 
 
 def _release_or_404(**lookup) -> dict:
     body = one_release_json(**lookup)
-    if body is None:
+    if body is None or body["version"] in scope.hidden_versions(body["productId"]):
         what = f"version {lookup['version']}" if "version" in lookup else f"id {lookup['pk']}"
         raise NotFound(f"Release not found for {what}")
-    return body
+    return visible(body)
+
+
+def _for_reader(user, release: dict) -> dict:
+    """The release as this person may see it: 404 for a product, or a version, that isn't theirs."""
+    allowed = access.for_user(user)
+    if allowed is None:
+        return release
+    projects = allowed.get(release["productId"])
+    if projects is not None:
+        release = access.limit_release(release, projects)
+        if release["items"] or not projects:
+            return release
+    raise NotFound("Release not found.")
 
 
 @api_view(["GET"])
 @permission_classes([IsSignedIn])
 def release_by_id(request, release_id):
-    return Response(_release_or_404(pk=release_id))
+    return Response(_for_reader(request.user, _release_or_404(pk=release_id)))
 
 
 @api_view(["GET"])
 @permission_classes([IsSignedIn])
 def release_by_version(request, version):
-    return Response(_release_or_404(version=version, product=products.from_request(request)))
+    return Response(_for_reader(request.user, _release_or_404(version=version, product=products.from_request(request))))
 
 
-def _signed_in(request) -> bool:
-    """The Django session (what an <img> tag sends) or the app's Bearer token."""
+def _signed_in_user(request):
+    """From the Django session (what an <img> tag sends) or the app's Bearer token; None when not signed in."""
     if request.user.is_authenticated:
-        return True
+        return request.user
     try:
-        return BearerTokenAuthentication().authenticate(request) is not None
+        found = BearerTokenAuthentication().authenticate(request)
     except exceptions.APIException:
+        return None
+    return found[0] if found else None
+
+
+def _may_see_image(user, image_id) -> bool:
+    """A screenshot follows its release notes: the person's products, and the Jira projects they're limited to."""
+    allowed = access.for_user(user)
+    if allowed is None:
+        return True
+    image = ReleaseImage.objects.select_related("release_version__product", "release_item").filter(pk=image_id).first()
+    projects = allowed.get(image.release_version.product_id) if image else None
+    if projects is None:
         return False
+    if image.release_item_id is None:  # the gallery: access.limit_release
+        return not projects or image.release_version.product.parent_id is not None
+    return access.key_allowed(image.release_item.jira_id, projects)
 
 
 RANGE_PATTERN = re.compile(r"^bytes=(\d*)-(\d*)$")
@@ -143,8 +192,11 @@ def _image_response(request, image_id, cache_control: str):
 
 def release_image(request, image_id):
     """Screenshots need a signed-in user, like the release notes they belong to."""
-    if not _signed_in(request):
+    user = _signed_in_user(request)
+    if user is None:
         return HttpResponse("Sign in to see this screenshot.", status=401, content_type="text/plain")
+    if not _may_see_image(user, image_id):
+        raise Http404("Image not found.")
     return _image_response(request, image_id, "private, max-age=86400")
 
 
@@ -169,27 +221,58 @@ def public_releases(request):
 def public_release_by_version(request, version):
     _public_or_404()
     product = products.from_public_request(request)
-    return Response(public_release_json([_release_or_404(version=version, product=product)],
-                                        request.query_params.get("key"))[0])
+    found = public_release_json([_release_or_404(version=version, product=product)], request.query_params.get("key"))
+    if not found:  # every change is still a draft
+        raise NotFound(f"Release not found for version {version}")
+    return Response(found[0])
 
 
 @api_view(["GET"])
 @throttle_classes([PublicReadThrottle])
 def public_product(request):
-    """The name the public page shows for its link's product or client."""
+    """What the public page's header shows for its link: the product's or client's name, its latest version, and whether
+    the robot is on (Settings -> Menu)."""
     _public_or_404()
-    return Response({"label": products.from_public_request(request).label})
+    product = products.from_public_request(request)
+    latest = ReleaseVersion.objects.filter(product_id=product.id, latest=True, items__approved=True).values_list("version", flat=True).first()
+    return Response({"label": product.label, "latestVersion": latest, "robot": ROBOT_MENU not in scope.hidden_menus()})
+
+
+class AskSerializer(serializers.Serializer):
+    question = serializers.CharField(max_length=500, allow_blank=True)
+
+
+@api_view(["POST"])
+@throttle_classes([AssistantThrottle])
+def public_assistant_ask(request):
+    """The robot on the public page (?key=): answers from that page's release notes only; no Jira, no AI."""
+    _public_or_404()
+    product = products.from_public_request(request)
+    if ROBOT_MENU in scope.hidden_menus():
+        raise not_found("The assistant is turned off.")
+    return Response(app_assistant.answer_public(_valid(AskSerializer, request)["question"], product=product))
 
 
 def public_release_image(request, image_id):
-    """A screenshot of the link's product or client (?key=), as public as its release notes; another product's is a
-    404, so screenshot numbers can't be tried one by one."""
+    """A screenshot of the link's product or client (?key=), as public as its release notes: of an approved change, or the
+    gallery of a version with one. Any other is a 404, so screenshot numbers can't be tried one by one."""
     _public_or_404()
     try:
         product = products.from_public_request(Request(request))
     except exceptions.NotFound:
         raise Http404("Image not found.")
-    if not ReleaseImage.objects.filter(pk=image_id, release_version__product_id=product.id).exists():
+    images = ReleaseImage.objects.filter(pk=image_id, release_version__product_id=product.id)
+    hidden = scope.hidden_versions(product.id)
+    if hidden:
+        images = images.exclude(release_version__version__in=hidden)
+    image = images.select_related("release_item").first()
+    if image is None:
+        raise Http404("Image not found.")
+    if image.release_item_id is not None:
+        shown = image.release_item.approved and not sensitive.unchecked(image.release_item)
+    else:
+        shown = ReleaseItem.objects.filter(release_version_id=image.release_version_id, approved=True).exists()
+    if not shown:
         raise Http404("Image not found.")
     return _image_response(request, image_id, "public, max-age=86400")
 
@@ -252,7 +335,7 @@ class ParsedImageSerializer(serializers.Serializer):
 class ParsedItemSerializer(serializers.Serializer):
     category = serializers.ChoiceField(choices=Category.values)
     title = serializers.CharField(min_length=1, max_length=500)
-    description = serializers.CharField(max_length=1000, required=False, allow_null=True, allow_blank=True)
+    description = serializers.CharField(max_length=ReleaseItem.DESCRIPTION_MAX, required=False, allow_null=True, allow_blank=True)
     jira_id = serializers.CharField(max_length=20, required=False, allow_null=True, allow_blank=True)
     images = ParsedImageSerializer(many=True, required=False, default=list, max_length=MAX_IMAGES)
 
@@ -281,7 +364,7 @@ class PublishSerializer(serializers.Serializer):
 
 
 @api_view(["POST"])
-@permission_classes([IsAdmin])
+@permission_classes([CanOpen("import")])
 @parser_classes([MultiPartParser, FormParser])
 def parse_upload(request):
     """Read a Word document or CSV file and return the release it describes, without saving anything."""
@@ -295,7 +378,8 @@ def parse_upload(request):
     except (DocxParseError, CsvParseError) as exc:
         raise bad_request(str(exc))
     product = products.from_request(request)
-    existing = parsed.version is not None and ReleaseVersion.objects.filter(product=product, version=parsed.version).exists()
+    existing = parsed.version is not None and ReleaseVersion.objects.filter(product=product, version=parsed.version).exists() \
+        and parsed.version not in scope.hidden_versions(product.id)
     return Response({
         "fileName": upload.name,
         "version": parsed.version,
@@ -327,22 +411,35 @@ def _store_images(release, images, item, saved: list[str]) -> None:
 
 
 @api_view(["POST"])
-@permission_classes([IsAdmin])
+@permission_classes([CanOpen("import")])
 @parser_classes([CamelCaseJSONParser])
 def publish(request):
     """Create a new version from reviewed upload items.
 
     An upload never overwrites or adds to a version that already exists: change that version's fixes one at a time
-    (add / edit / delete), or delete the whole version first and upload it again.
+    (add / edit / delete), or delete the whole version first and upload it again. The exception is a version hidden
+    because its release branch was removed: it counts as not published, so a super admin's publish replaces it.
     """
     body = _valid(PublishSerializer, request)
     product = products.from_request(request)
     existing = EXISTING_VERSION.format(product=product.label, version=body["version"])
+    old = None
     if ReleaseVersion.objects.filter(product=product, version=body["version"]).exists():
-        return Response({"detail": existing}, status=status.HTTP_409_CONFLICT)
+        if body["version"] not in scope.hidden_versions(product.id):
+            return Response({"detail": existing}, status=status.HTTP_409_CONFLICT)
+        if not request.user.is_super_admin:  # replacing deletes the saved notes, as deleting a version does
+            detail = HIDDEN_VERSION.format(product=product.label, version=body["version"])
+            return Response({"detail": detail}, status=status.HTTP_409_CONFLICT)
+        old = ReleaseVersion.objects.filter(product=product, version=body["version"]).first()
     saved_files: list[str] = []
     try:
         with transaction.atomic():
+            if old is not None:
+                record(request, audit.RELEASE_DELETE, request.user, target=str(old),
+                       details="hidden version replaced by a new publish")
+                release_sync.forget_removed(old)
+                old.delete()
+            scope.show_version(product.id, body["version"])
             release = ReleaseVersion.objects.create(product=product, version=body["version"],
                                                     release_date=body["release_date"], description="", latest=False)
             release.description = body["summary"].strip()
@@ -404,7 +501,7 @@ class ReleaseDetailsSerializer(serializers.Serializer):
 class ItemSerializer(serializers.Serializer):
     category = serializers.ChoiceField(choices=Category.values)
     title = serializers.CharField(min_length=1, max_length=500)
-    description = serializers.CharField(max_length=1000, required=False, allow_null=True, allow_blank=True)
+    description = serializers.CharField(max_length=ReleaseItem.DESCRIPTION_MAX, required=False, allow_null=True, allow_blank=True)
     jira_id = serializers.CharField(max_length=20, required=False, allow_null=True, allow_blank=True)
 
 
@@ -421,6 +518,8 @@ FIELD_NAMES = {"release_date": "date", "planned_label": "planned date", "known_i
 def release_detail(request, release_id):
     release = _get_release(release_id)
     if request.method == "DELETE":
+        if not request.user.is_super_admin:
+            raise exceptions.PermissionDenied("Only a super admin can delete a whole version.")
         return _delete_release(request, release)
     body = _valid(ReleaseDetailsSerializer, request)
     changed = set(body)
@@ -506,7 +605,9 @@ def import_items(request, release_id):
         ReleaseUpload.objects.create(release_version=release, file_name=upload.name[:255],
                                      item_count=len(parsed.items), mode="add", uploaded_by=request.user)
         _edited(request, release, f"added {len(parsed.items)} changes from {upload.name}")
-    return Response({"release": one_release_json(pk=release.pk), "added": len(parsed.items), "warnings": parsed.warnings},
+    return Response({"release": one_release_json(pk=release.pk), "added": len(parsed.items),
+                     # The changes go to this version: the file needs no Version column.
+                     "warnings": [w for w in parsed.warnings if w != NO_VERSION]},
                     status=status.HTTP_201_CREATED)
 
 
@@ -597,13 +698,78 @@ def image_detail(request, image_id):
     return Response(one_release_json(pk=release.pk))
 
 
+class ApprovalSerializer(serializers.Serializer):
+    approved = serializers.BooleanField()
+
+
+@api_view(["POST"])
+@permission_classes([IsSuperAdmin])
+def approve_item(request, item_id):
+    """Approve one change, or move it back to draft. Super admins only: admins write and edit, they don't approve."""
+    item = _get_item(item_id)
+    approved = _valid(ApprovalSerializer, request)["approved"]
+    if approved and sensitive.unchecked(item):
+        raise bad_request("This change has sensitive information: edit it, or mark it as safe, before approving it.")
+    if item.approved != approved:
+        with transaction.atomic():
+            item.approved = approved
+            item.save(update_fields=["approved", "updated_at"])
+            _edited(request, item.release_version, f"{'approved' if approved else 'moved to draft:'} change {item.label}")
+    return Response(one_release_json(pk=item.release_version_id))
+
+
+@api_view(["POST"])
+@permission_classes([IsSuperAdmin])
+def approve_release(request, release_id):
+    """Approve every change of the release (not the ones hidden for sensitive information), or move all back to draft."""
+    release = _get_release(release_id)
+    approved = _valid(ApprovalSerializer, request)["approved"]
+    with transaction.atomic():
+        items = release.items.filter(approved=not approved)
+        if approved:
+            items = items.exclude(pk__in=[i.pk for i in items if sensitive.unchecked(i)])
+        count = items.update(approved=approved, updated_at=timezone.now())
+        if count:
+            _edited(request, release, f"{'approved' if approved else 'moved to draft:'} {count} changes")
+    return Response(one_release_json(pk=release.pk))
+
+
+class SafeSerializer(serializers.Serializer):
+    safe = serializers.BooleanField()
+
+
+@api_view(["POST"])
+@permission_classes([IsAdmin])
+def mark_item_safe(request, item_id):
+    """Show a change that was hidden for sensitive information (its text was checked), or hide it again. Changing the
+    text later has it checked again."""
+    item = _get_item(item_id)
+    safe = _valid(SafeSerializer, request)["safe"]
+    with transaction.atomic():
+        item.sensitive_cleared = sensitive.fingerprint(item.title, item.description) if safe else None
+        item.save(update_fields=["sensitive_cleared", "updated_at"])
+        kinds = ", ".join(sorted({f["kind"].lower() for f in sensitive.find(item.title, item.description)}))
+        _edited(request, item.release_version,
+                f"{'marked as safe' if safe else 'hid again'} change {item.label} ({kinds or 'nothing found'})")
+    return Response(one_release_json(pk=item.release_version_id))
+
+
 # ---- Release notes as a file: download, or email as an attachment ----
+
+def _approved_release(release_id) -> dict:
+    """The release with its approved changes only; refused while every change is still a draft."""
+    release = release_email.approved_only(_release_or_404(pk=release_id))
+    if not release["items"]:
+        raise bad_request("No change of this release is approved yet. A super admin approves them on the Release Notes page first: "
+                          "only approved ones go into the document.")
+    return release
+
 
 @api_view(["GET"])
 @permission_classes([IsAdmin])
 def release_notes_file(request, release_id):
-    release = _release_or_404(pk=release_id)
-    response = HttpResponse(release_email.notes_html(release), content_type="text/html; charset=utf-8")
+    release = _approved_release(release_id)
+    response = HttpResponse(release_email.notes_docx(release), content_type=release_docx.MIME_TYPE)
     response["Content-Disposition"] = f'attachment; filename="{release_email.file_name(release)}"'
     return response
 
@@ -613,20 +779,81 @@ class ReleaseEmailSerializer(serializers.Serializer):
     cc = serializers.ListField(child=serializers.EmailField(max_length=191), required=False, default=list,
                                max_length=MAX_RECIPIENTS)
     message = serializers.CharField(required=False, allow_blank=True, default="", max_length=2000)
+    logo = serializers.IntegerField(required=False, allow_null=True, default=None)  # an EmailLogo id
+    align = serializers.ChoiceField(choices=["left", "center", "right"], default="left")  # where the logo goes
+    notes = serializers.BooleanField(default=False)  # attach the release notes document
+
+
+def email_files(request) -> list[tuple[str, bytes, str]]:
+    """The files attached to the email form (multipart "files"), checked: at most MAX_EMAIL_FILES, MAX_EMAIL_FILES_BYTES
+    together, only EMAIL_FILE_TYPES. Names are reduced to their last part."""
+    uploads = request.FILES.getlist("files") if hasattr(request, "FILES") else []
+    if len(uploads) > MAX_EMAIL_FILES:
+        raise bad_request(f"Attach at most {MAX_EMAIL_FILES} files.")
+    if sum(f.size for f in uploads) > MAX_EMAIL_FILES_BYTES:
+        raise bad_request(f"The attachments are larger than {MAX_EMAIL_FILES_BYTES // (1024 * 1024)} MB together.")
+    files = []
+    for upload in uploads:
+        name = re.sub(r"[\\/\r\n\t\x00]", "_", upload.name.replace("\\", "/").rsplit("/", 1)[-1]).strip()[:150] or "file"
+        if Path(name).suffix.lower() not in EMAIL_FILE_TYPES:
+            raise bad_request(f"{name}: this kind of file can't be attached. Allowed: "
+                              f"{', '.join(sorted(t[1:] for t in EMAIL_FILE_TYPES))}.")
+        files.append((name, upload.read(), upload.content_type or "application/octet-stream"))
+    return files
+
+
+def _built_email(request, release: dict, files=(), logo: dict | None = None):
+    """The email the form describes, as it is sent (email_release) or only shown (email_preview)."""
+    body = _valid(ReleaseEmailSerializer, request)
+    to = list(dict.fromkeys(a.lower() for a in body["to"]))
+    cc = [a for a in dict.fromkeys(a.lower() for a in body["cc"]) if a not in to]
+    return release_email.build_email(release, to=to, cc=cc, message=body["message"], logo=logo, notes=body["notes"],
+                                     reply_to=getattr(request.user, "email", None), files=files)
+
+
+def _chosen_logo(request) -> dict | None:
+    """The logo picked for this email ("logo": its id), read from disk; None without one."""
+    body = _valid(ReleaseEmailSerializer, request)
+    logo_id = body["logo"]
+    if logo_id is None:
+        return None
+    logo = EmailLogo.objects.filter(pk=logo_id).first()
+    path = image_store.path_for(logo.file_name) if logo else None
+    data = path.read_bytes() if path else b""
+    size = release_email.logo_size(data, logo.content_type) if data else None
+    if size is None:
+        raise bad_request("That logo is no longer available: pick another one, or No logo.")
+    return {"id": logo.id, "name": logo.name, "data": data, "contentType": logo.content_type, "size": size,
+            "align": body["align"]}
 
 
 @api_view(["POST"])
 @permission_classes([IsAdmin])
-@parser_classes([CamelCaseJSONParser])
+def email_preview(request, release_id):
+    """JSON {to, cc, message, logo, align, notes}: the email as it would be sent and its document's text. Sends nothing. The sender's own
+    attachments aren't uploaded for it: the page lists them."""
+    release = _approved_release(release_id)
+    logo = _chosen_logo(request)
+    notes = _valid(ReleaseEmailSerializer, request)["notes"]
+    shown = logo and {**_logo_json(logo["id"], logo["name"]), "width": logo["size"][0], "height": logo["size"][1],
+                      "align": logo["align"]}
+    return Response({**release_email.preview(release, _built_email(request, release, logo=logo), notes), "logo": shown,
+                     "delivery": delivery_mode()})
+
+
+@api_view(["POST"])
+@permission_classes([IsAdmin])
+@parser_classes([CamelCaseJSONParser, MultiPartParser, FormParser])
 def email_release(request, release_id):
-    release = _release_or_404(pk=release_id)
-    body = _valid(ReleaseEmailSerializer, request)
-    to = list(dict.fromkeys(a.lower() for a in body["to"]))
-    cc = [a for a in dict.fromkeys(a.lower() for a in body["cc"]) if a not in to]
-    user = request.user
-    email = release_email.build_email(release, to=to, cc=cc, message=body["message"],
-                                      sender_name=getattr(user, "display_name", None) or user.username,
-                                      reply_to=getattr(user, "email", None))
+    """JSON {to, cc, message, logo, align, notes}, or multipart with the same fields (to / cc repeated) and "files" to attach."""
+    release = _approved_release(release_id)
+    files = email_files(request)
+    logo = _chosen_logo(request)
+    email = _built_email(request, release, files, logo)
+    to, cc, user = email.to, email.cc, request.user
+    notes = release_email.file_name(release) if _valid(ReleaseEmailSerializer, request)["notes"] else None
+    if not (email.body.strip() or notes or files):
+        raise bad_request("The email is empty: type a message, or attach the release notes or a file.")
     mode = delivery_mode()
     target = f"{release['productName']} {release['version']}"
     try:
@@ -638,8 +865,12 @@ def email_release(request, release_id):
         return Response({"detail": "The mail server didn't accept the email. Check the SMTP settings; "
                                    "the server log has the reason."}, status=status.HTTP_502_BAD_GATEWAY)
     record(request, audit.RELEASE_EMAIL, user, target=target,
-           details=f"{mode}: to {', '.join(to)}" + (f"; cc {', '.join(cc)}" if cc else ""))
-    return Response({"delivery": mode, "recipients": to + cc, "attachment": release_email.file_name(release)})
+           details=(f"{mode}: to {', '.join(to)}" + (f"; cc {', '.join(cc)}" if cc else "")
+                    + (f"; {notes}" if notes else "; without the release notes document")
+                    + (f"; files {', '.join(name for name, _, _ in files)}" if files else "")
+                    + (f"; logo {logo['name']}" if logo else ""))[:1000])
+    return Response({"delivery": mode, "recipients": to + cc, "attachment": notes,
+                     "files": [name for name, _, _ in files]})
 
 
 # ---- Products: the header's picker (anyone), added and removed by admins ----
@@ -669,11 +900,11 @@ class ProductSerializer(serializers.Serializer):
 @permission_classes([IsSignedIn])
 def list_products(request):
     admin = bool(getattr(request.user, "is_admin", False))
-    return Response([products.product_json(p, admin) for p in products.products()])
+    return Response([products.product_json(p, admin) for p in products.visible_to(request.user)])
 
 
 @api_view(["POST"])
-@permission_classes([IsAdmin])
+@permission_classes([CanOpen("products")])
 @parser_classes([CamelCaseJSONParser])
 def add_product(request):
     body = _valid(ProductSerializer, request, context={"request": request})
@@ -689,7 +920,7 @@ def add_product(request):
 
 
 @api_view(["DELETE"])
-@permission_classes([IsAdmin])
+@permission_classes([CanOpen("products")])
 def remove_product(request, product_id):
     """A product or client with release notes can't be removed (delete its versions first), nor can a product with
     clients (remove them first), nor the last product."""
@@ -712,7 +943,7 @@ def remove_product(request, product_id):
 
 
 @api_view(["POST"])
-@permission_classes([IsAdmin])
+@permission_classes([CanOpen("products")])
 def new_public_key(request, product_id):
     """A new public link for the product or client, e.g. after the old one was shared too widely."""
     product = Product.objects.select_related("parent").filter(pk=product_id).first()
@@ -722,3 +953,271 @@ def new_public_key(request, product_id):
     product.save(update_fields=["public_key"])
     record(request, audit.PRODUCT_CHANGE, request.user, target=product.label, details="new public link")
     return Response(products.product_json(product, admin=True))
+
+
+# ---- The "Email / download" form: saved To / Cc addresses per product or client, and saved messages (admins) ----
+
+MAX_CONTACTS = 200
+
+
+def _email_settings_json(product: Product) -> dict:
+    contacts = EmailContact.objects.filter(product=product)
+    return {
+        "to": [{"id": c.id, "email": c.email} for c in contacts if c.kind == EmailContact.TO],
+        "cc": [{"id": c.id, "email": c.email} for c in contacts if c.kind == EmailContact.CC],
+        "templates": [{"id": t.id, "name": t.name, "message": t.message} for t in EmailTemplate.objects.all()],
+        "logos": _logos_json(),
+    }
+
+
+def _logo_json(logo_id: int, name: str) -> dict:
+    return {"id": logo_id, "name": name, "url": f"/api/admin/email-logos/{logo_id}/image"}
+
+
+def _logos_json() -> list[dict]:
+    return [_logo_json(logo.id, logo.name) for logo in EmailLogo.objects.all()]
+
+
+class EmailContactSerializer(serializers.Serializer):
+    kind = serializers.ChoiceField(choices=["to", "cc"])
+    emails = serializers.ListField(child=serializers.EmailField(max_length=191), min_length=1, max_length=MAX_RECIPIENTS)
+
+
+class EmailTemplateSerializer(serializers.Serializer):
+    name = serializers.CharField(max_length=100)
+    message = serializers.CharField(max_length=2000)
+
+    def validate_name(self, value):
+        value = value.strip()
+        if not value:
+            raise serializers.ValidationError("Give the message a name.")
+        return value
+
+
+@api_view(["GET"])
+@permission_classes([IsAdmin])
+def email_settings(request):
+    """The selected product's or client's saved addresses, and every saved message."""
+    return Response(_email_settings_json(products.from_request(request)))
+
+
+@api_view(["POST"])
+@permission_classes([IsAdmin])
+@parser_classes([CamelCaseJSONParser])
+def email_contact_add(request):
+    """Save addresses as the selected product's or client's To or Cc (ones it has already are skipped)."""
+    product = products.from_request(request)
+    body = _valid(EmailContactSerializer, request)
+    kind = EmailContact.TO if body["kind"] == "to" else EmailContact.CC
+    have = set(EmailContact.objects.filter(product=product, kind=kind).values_list("email", flat=True))
+    new = [e for e in dict.fromkeys(e.lower() for e in body["emails"]) if e not in have]
+    if len(have) + len(new) > MAX_CONTACTS:
+        raise bad_request(f"A product or client keeps at most {MAX_CONTACTS} {body['kind'].title()} addresses.")
+    EmailContact.objects.bulk_create([EmailContact(product=product, kind=kind, email=e) for e in new])
+    if new:
+        record(request, audit.PRODUCT_CHANGE, request.user, target=product.label,
+               details=f"saved {body['kind'].title()} addresses: {', '.join(new)}"[:1000])
+    return Response(_email_settings_json(product), status=status.HTTP_201_CREATED)
+
+
+@api_view(["DELETE"])
+@permission_classes([IsAdmin])
+def email_contact_remove(request, contact_id):
+    product = products.from_request(request)
+    contact = EmailContact.objects.filter(pk=contact_id, product=product).first()
+    if contact is None:
+        raise not_found("That address isn't saved for this product.")
+    contact.delete()
+    record(request, audit.PRODUCT_CHANGE, request.user, target=product.label,
+           details=f"removed {contact.kind.title()} address {contact.email}")
+    return Response(_email_settings_json(product))
+
+
+@api_view(["POST"])
+@permission_classes([IsAdmin])
+@parser_classes([CamelCaseJSONParser])
+def email_template_add(request):
+    body = _valid(EmailTemplateSerializer, request)
+    if EmailTemplate.objects.filter(name__iexact=body["name"]).exists():
+        raise bad_request(f"A message named {body['name']} exists already: pick another name, or update that one.")
+    EmailTemplate.objects.create(name=body["name"], message=body["message"], updated_by=request.user)
+    record(request, audit.PRODUCT_CHANGE, request.user, target="Saved email messages", details=f"added {body['name']}")
+    return Response(_email_settings_json(products.from_request(request)), status=status.HTTP_201_CREATED)
+
+
+@api_view(["PUT", "DELETE"])
+@permission_classes([IsAdmin])
+@parser_classes([CamelCaseJSONParser])
+def email_template_change(request, template_id):
+    template = EmailTemplate.objects.filter(pk=template_id).first()
+    if template is None:
+        raise not_found("No such saved message.")
+    if request.method == "DELETE":
+        template.delete()
+        done = f"removed {template.name}"
+    else:
+        body = _valid(EmailTemplateSerializer, request)
+        if EmailTemplate.objects.filter(name__iexact=body["name"]).exclude(pk=template.pk).exists():
+            raise bad_request(f"A message named {body['name']} exists already.")
+        template.name, template.message = body["name"], body["message"]
+        template.updated_at, template.updated_by = timezone.now(), request.user
+        template.save()
+        done = f"updated {template.name}"
+    record(request, audit.PRODUCT_CHANGE, request.user, target="Saved email messages", details=done)
+    return Response(_email_settings_json(products.from_request(request)))
+
+
+@api_view(["GET", "POST"])
+@permission_classes([IsAdmin])
+@parser_classes([MultiPartParser, FormParser])
+def email_logos(request):
+    """The logos every product's emails can use. POST multipart {name, file} adds one. Both answer with the whole list."""
+    if request.method == "GET":
+        return Response(_logos_json())
+    if not can_open(request.user, "logos"):
+        raise exceptions.PermissionDenied(CanOpen().message)
+    name = " ".join(str(request.data.get("name") or "").split())
+    upload = request.FILES.get("file")
+    if not name or len(name) > 100:
+        raise bad_request("Give the logo a name of up to 100 characters.")
+    if upload is None:
+        raise bad_request("Choose a picture for the logo.")
+    if EmailLogo.objects.filter(name__iexact=name).exists():
+        raise bad_request(f"A logo named {name} exists already: pick another name, or remove that one first.")
+    if EmailLogo.objects.count() >= MAX_LOGOS:
+        raise bad_request(f"At most {MAX_LOGOS} logos are kept: remove one first.")
+    data = upload.read(MAX_LOGO_BYTES + 1)
+    if len(data) > MAX_LOGO_BYTES:
+        raise bad_request("The logo is larger than 1 MB.")
+    if release_email.logo_size(data, image_store.sniff(data) or "") is None:
+        raise bad_request("A logo must be a PNG, JPG or GIF picture.")  # what every mail program shows
+    file_name, content_type = image_store.save_bytes(data)
+    try:
+        EmailLogo.objects.create(name=name, file_name=file_name, content_type=content_type, added_by=request.user)
+    except Exception:
+        image_store.delete(file_name)
+        raise
+    record(request, audit.PRODUCT_CHANGE, request.user, target="Email logos", details=f"added {name}")
+    return Response(_logos_json(), status=status.HTTP_201_CREATED)
+
+
+@api_view(["DELETE"])
+@permission_classes([CanOpen("logos")])
+def email_logo_remove(request, logo_id):
+    """Emails already sent keep their logo: it is inside them."""
+    logo = EmailLogo.objects.filter(pk=logo_id).first()
+    if logo is None:
+        raise not_found("No such logo.")
+    logo.delete()  # and its file (signals.py)
+    record(request, audit.PRODUCT_CHANGE, request.user, target="Email logos", details=f"removed {logo.name}")
+    return Response(_logos_json())
+
+
+def email_logo_image(request, logo_id):
+    """The picture, for the admins' pages (an <img> tag, so like release_image: session or token)."""
+    user = _signed_in_user(request)
+    if user is None or not user.is_admin:
+        return HttpResponse("Only admins can see this logo.", status=401 if user is None else 403, content_type="text/plain")
+    logo = EmailLogo.objects.filter(pk=logo_id).first()
+    path = image_store.path_for(logo.file_name) if logo else None
+    if path is None:
+        raise Http404("Logo not found.")
+    response = FileResponse(open(path, "rb"), content_type=logo.content_type)
+    response["Cache-Control"] = "private, max-age=86400"
+    response["X-Content-Type-Options"] = "nosniff"
+    return response
+
+
+# ---- AI (Claude): the Release assistant, and writing help for admins (services/ai_assistant.py) ----
+
+def _ai_failed(exc: ai_assistant.AiUnavailable) -> Response:
+    return Response({"detail": str(exc)}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
+
+
+class ChatTurnSerializer(serializers.Serializer):
+    role = serializers.ChoiceField(choices=["user", "assistant"])
+    content = serializers.CharField(max_length=8000)
+
+
+class ChatSerializer(serializers.Serializer):
+    question = serializers.CharField(max_length=2000)
+    history = ChatTurnSerializer(many=True, required=False, default=list, max_length=40)
+
+
+@api_view(["POST"])
+@permission_classes([IsSignedIn])
+@throttle_classes([AiThrottle])
+def ai_chat(request):
+    """The Release assistant: answers about the selected product's or client's release notes (the X-Product)."""
+    body = _valid(ChatSerializer, request)
+    product = products.from_request(request)
+    try:
+        releases = access.limit_releases(all_releases_json(product), access.projects_for(request.user, product))
+        result = ai_assistant.chat(product.label, releases, body["history"], body["question"].strip())
+    except ai_assistant.AiUnavailable as exc:
+        return _ai_failed(exc)
+    return Response(result)
+
+
+@api_view(["POST"])
+@permission_classes([IsSignedIn])
+@throttle_classes([AssistantThrottle])
+def assistant_ask(request):
+    """The in-app assistant (the robot): answers from this app's data about the X-Product, no AI service (see
+    releases/services/app_assistant.py). Jira answers only for admins and Jira viewers."""
+    body = _valid(AskSerializer, request)
+    return Response(app_assistant.answer(body["question"], product=products.from_request(request), user=request.user))
+
+
+class DraftItemSerializer(serializers.Serializer):
+    category = serializers.ChoiceField(choices=Category.values)
+    title = serializers.CharField(max_length=500)
+    description = serializers.CharField(max_length=ReleaseItem.DESCRIPTION_MAX, required=False, allow_blank=True, allow_null=True)
+
+
+class SummarySerializer(serializers.Serializer):
+    """releaseId (a published version), or version + items (a draft in the review, not saved yet)."""
+    release_id = serializers.IntegerField(required=False)
+    version = serializers.CharField(max_length=50, required=False)
+    items = DraftItemSerializer(many=True, required=False, max_length=2000)
+
+
+@api_view(["POST"])
+@permission_classes([IsAdmin])
+@throttle_classes([AiThrottle])
+def ai_release_summary(request):
+    body = _valid(SummarySerializer, request)
+    product = products.from_request(request)
+    if body.get("release_id"):
+        release = _release_or_404(pk=body["release_id"])
+    elif body.get("version") and body.get("items"):
+        release = {"productName": product.label, "version": body["version"], "releaseDate": "", "status": "RELEASED",
+                   "items": [{**i, "jiraId": None} for i in body["items"]]}
+    else:
+        raise bad_request("Give releaseId, or version and items.")
+    try:
+        return Response(ai_assistant.release_summary(release["productName"], release))
+    except ai_assistant.AiUnavailable as exc:
+        return _ai_failed(exc)
+
+
+class EmailMessageSerializer(serializers.Serializer):
+    release_id = serializers.IntegerField()
+    instructions = serializers.CharField(max_length=500, required=False, allow_blank=True, default="")
+    notes = serializers.BooleanField(default=False)  # the release notes document is attached
+
+
+@api_view(["POST"])
+@permission_classes([IsAdmin])
+@throttle_classes([AiThrottle])
+def ai_email_message(request):
+    body = _valid(EmailMessageSerializer, request)
+    release = _approved_release(body["release_id"])  # the message mustn't mention drafts either
+    user = request.user
+    try:
+        message = ai_assistant.email_message(release["productName"], release,
+                                             getattr(user, "display_name", None) or user.username, body["instructions"],
+                                             notes=body["notes"])
+    except ai_assistant.AiUnavailable as exc:
+        return _ai_failed(exc)
+    return Response({"message": message})

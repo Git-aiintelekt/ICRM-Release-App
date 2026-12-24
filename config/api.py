@@ -14,6 +14,8 @@ from rest_framework.response import Response
 from rest_framework.throttling import SimpleRateThrottle
 from rest_framework.views import exception_handler as drf_exception_handler
 
+from accounts.areas import can_open
+
 _CAMEL_RE = re.compile(r"(?<!^)(?=[A-Z])")
 
 
@@ -94,12 +96,41 @@ class IsSignedIn(permissions.BasePermission):
 
 
 class IsAdmin(permissions.BasePermission):
-    message = "This needs admin access (FULLADMIN security group)."
+    """Admins and super admins: the release notes."""
+    message = "This needs admin access."
 
     def has_permission(self, request, view):
         if request.user is None:
             raise exceptions.NotAuthenticated()
         return request.user.is_admin
+
+
+def CanOpen(*areas):  # noqa: N802 - used as a permission class
+    """Admins who have one of these menus or Settings tabs (accounts/areas.py), and super admins."""
+    class Permission(IsAdmin):
+        message = "This isn't turned on for your account. Ask a super admin (Settings, Users & access)."
+
+        def has_permission(self, request, view):
+            return super().has_permission(request, view) and can_open(request.user, *areas)
+    return Permission
+
+
+def PageOpen(*areas):  # noqa: N802
+    """With another permission, for pages Jira viewers read too: refuses only an admin who doesn't have the page."""
+    class Permission(CanOpen(*areas)):
+        def has_permission(self, request, view):
+            return not request.user.is_admin or super().has_permission(request, view)
+    return Permission
+
+
+class IsSuperAdmin(permissions.BasePermission):
+    """Super admins only: the connections' keys, admins' roles and menus, approving changes, deleting a version."""
+    message = "This needs super admin access."
+
+    def has_permission(self, request, view):
+        if request.user is None:
+            raise exceptions.NotAuthenticated()
+        return request.user.is_super_admin
 
 
 # ---- Rate limits on the sign-in and public endpoints, per client IP (rates: REST_FRAMEWORK["DEFAULT_THROTTLE_RATES"]) ----
@@ -119,9 +150,38 @@ class RegisterThrottle(_ClientIPThrottle):
     scope = "register"
 
 
+class RegisterCheckThrottle(_ClientIPThrottle):
+    """Sign-up steps that send no email: checking the code, choosing the password."""
+    scope = "register_check"
+
+
 class PasswordResetThrottle(_ClientIPThrottle):
     scope = "password_reset"
 
 
 class PublicReadThrottle(_ClientIPThrottle):
     scope = "public_read"
+
+
+class CacheClearThrottle(SimpleRateThrottle):
+    """Clear cache & refresh, per signed-in user (THROTTLE_CACHE_CLEAR)."""
+    scope = "cache_clear"
+
+    def get_cache_key(self, request, view):
+        return self.cache_format % {"scope": self.scope, "ident": getattr(request.user, "pk", None) or self.get_ident(request)}
+
+
+class AssistantThrottle(SimpleRateThrottle):
+    """In-app assistant (robot) questions per signed-in user, or per client IP on the public page (THROTTLE_ASSISTANT): no AI, but Jira is read."""
+    scope = "assistant"
+
+    def get_cache_key(self, request, view):
+        return self.cache_format % {"scope": self.scope, "ident": getattr(request.user, "pk", None) or self.get_ident(request)}
+
+
+class AiThrottle(SimpleRateThrottle):
+    """AI requests per signed-in user (THROTTLE_AI)."""
+    scope = "ai"
+
+    def get_cache_key(self, request, view):
+        return self.cache_format % {"scope": self.scope, "ident": getattr(request.user, "pk", None) or self.get_ident(request)}

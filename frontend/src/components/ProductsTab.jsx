@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useProduct } from '../context/ProductContext';
+import ClientJiraRules from './ClientJiraRules';
 import { ApiState } from './IntegrationUI';
 import { RepositoryEditor } from './ScopeEditors';
 import { useApi } from '../lib/integrationData';
@@ -38,7 +39,7 @@ function PublicLink({ product }) {
   };
   return (
     <div className="public-link">
-      <span className="cell-sub">Public link (no sign-in, no Jira numbers)</span>
+      <span className="cell-sub">Public link (no sign-in, approved changes only, no Jira numbers)</span>
       <code className="public-link-url" title={url}>
         {url}
       </code>
@@ -72,6 +73,7 @@ function ProductCard({ product, title, onRemove, busy }) {
       <ApiState state={status} service="bitbucket" loadingText="Loading repositories…">
         {(data) => <RepositoryEditor status={data} product={product} onChange={status.reload} />}
       </ApiState>
+      {product.parentId && <ClientJiraRules product={product} />}
     </div>
   );
 }
@@ -126,9 +128,9 @@ function ProductsTab() {
   return (
     <>
       <p className="settings-hint">
-        Everyone picks a product, and a client of it, in the header. Release Notes, the Dashboard, Bitbucket and
+        Everyone picks a product, and a client of it, in the menu. Release Notes, the Dashboard, Repositories and
         Commits then show only that client&apos;s versions and repositories. &quot;Shared&quot; is the product itself: use
-        it when all clients have the same repositories and releases (like iCRM). Anything with release notes can only
+        it when all clients have the same repositories and releases (like C360). Anything with release notes can only
         be removed once its versions are deleted.
       </p>
       {error && (

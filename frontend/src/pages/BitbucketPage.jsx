@@ -1,11 +1,13 @@
 import { useEffect, useState } from 'react';
-import { ApiState, HeroStats, Pager } from '../components/IntegrationUI';
+import { IntroText, PageIntro } from '../components/PageIntro';
+import { ApiState, Pager } from '../components/IntegrationUI';
 import { BranchEditor, RepositoryEditor } from '../components/ScopeEditors';
 import { useAuth } from '../context/AuthContext';
 import { useProduct } from '../context/ProductContext';
 import { formatDateTime, formatNumber, useApi } from '../lib/integrationData';
 import { Link } from '../lib/router';
 import { getBranches, getIntegrationStatus, getRepositories } from '../services/integrationsService';
+import { canOpen } from '../lib/areas';
 
 function RepositoryCard({ repo, selected, onSelect }) {
   if (repo.error) {
@@ -18,7 +20,12 @@ function RepositoryCard({ repo, selected, onSelect }) {
   }
   return (
     <button type="button" className={selected ? 'repo-card repo-card-active' : 'repo-card'} onClick={() => onSelect(repo.slug)}>
-      <span className="repo-name">{repo.name}</span>
+      <span className="repo-name">
+        {repo.name}
+        <span className={`provider-badge provider-${repo.provider ?? 'bitbucket'}`}>
+          {repo.provider === 'github' ? 'GitHub' : 'Bitbucket'}
+        </span>
+      </span>
       <span className="cell-sub">{repo.fullName}</span>
       {repo.description && <span className="repo-desc">{repo.description}</span>}
       <span className="repo-meta">
@@ -26,12 +33,12 @@ function RepositoryCard({ repo, selected, onSelect }) {
         {repo.language && <span>{repo.language}</span>}
         <span>{repo.isPrivate ? 'Private' : 'Public'}</span>
         <span>Updated {formatDateTime(repo.updatedOn)}</span>
+        {repo.url && (
+          <a href={repo.url} target="_blank" rel="noreferrer" onClick={(event) => event.stopPropagation()}>
+            Open in {repo.provider === 'github' ? 'GitHub' : 'Bitbucket'}
+          </a>
+        )}
       </span>
-      {repo.url && (
-        <a href={repo.url} target="_blank" rel="noreferrer" onClick={(event) => event.stopPropagation()}>
-          Open in Bitbucket
-        </a>
-      )}
     </button>
   );
 }
@@ -56,9 +63,23 @@ function Branches({ slug, status, onScopeChange }) {
 
   return (
     <section className="dashboard-section">
-      <div className="section-head">
+      <div className="section-head repo-head">
         <h2>Branches</h2>
-        {user?.isAdmin && status && (
+        <input
+          type="search" autoComplete="off"
+          className="input search-input"
+          placeholder="Search branch name…"
+          aria-label="Search branches"
+          value={query}
+          maxLength={200}
+          onChange={(event) => setQuery(event.target.value)}
+        />
+        <p className="settings-hint">
+          {branches.data?.size != null && `${branches.data.size} branches, most recently updated first`}
+          {branches.data?.scopeBranches?.length > 0 &&
+            ` · only the ones added in Settings → Integrations (${branches.data.scopeBranches.length})`}
+        </p>
+        {canOpen(user, 'integrations') && status && (
           <button type="button" className="button button-secondary" onClick={() => setManaging((open) => !open)} aria-expanded={managing}>
             {managing ? 'Done' : 'Add / remove branches'}
           </button>
@@ -73,15 +94,6 @@ function Branches({ slug, status, onScopeChange }) {
           <BranchEditor status={status} slug={slug} onChange={() => { onScopeChange(); branches.reload(); }} />
         </div>
       )}
-      <input
-        type="search"
-        className="input search-input"
-        placeholder="Search branch name…"
-        aria-label="Search branches"
-        value={query}
-        maxLength={200}
-        onChange={(event) => setQuery(event.target.value)}
-      />
       {invalid && <p className="form-error">Branch names contain only letters, digits, '.', '_', '-' and '/'.</p>}
       <ApiState
         state={branches}
@@ -92,12 +104,6 @@ function Branches({ slug, status, onScopeChange }) {
       >
         {(data) => (
           <>
-            {data.scopeBranches?.length > 0 && (
-              <p className="settings-hint">
-                Showing only the branches added in Settings → Integrations ({data.scopeBranches.length}).
-              </p>
-            )}
-            {data.size != null && <p className="settings-hint">{data.size} branches, most recently updated first</p>}
             <div className="review-table-wrap">
               <table className="data-table">
                 <thead>
@@ -158,7 +164,7 @@ function Branches({ slug, status, onScopeChange }) {
   );
 }
 
-// Beside the title: the linked repositories, the branches they're limited to, and the workspace.
+// The linked repositories, the branches they're limited to, and the workspace.
 function bitbucketStats(data) {
   const repos = data.repositories.filter((r) => !r.error);
   // The branches added to this product's or client's repositories, each name once: the same release branch in two
@@ -169,7 +175,7 @@ function bitbucketStats(data) {
   return [
     { label: 'Repositories', value: formatNumber(data.repositories.length), sub: `${formatNumber(repos.filter((r) => r.isPrivate).length)} private` },
     { label: 'Branches', value: branches ? formatNumber(branches) : 'All', sub: branches ? where : 'no branch limit' },
-    { label: 'Workspace', value: data.workspace ?? '—', text: true, wide: true },
+    { label: 'Workspace', value: data.workspace ?? (repos.some((r) => r.provider === 'github') ? 'GitHub' : '—'), text: true, wide: true },
   ];
 }
 
@@ -177,7 +183,8 @@ function BitbucketPage() {
   const repos = useApi(() => getRepositories(), []);
   const { user } = useAuth();
   const { product } = useProduct();
-  const status = useApi(() => (user?.isAdmin ? getIntegrationStatus() : Promise.resolve(null)), [user?.isAdmin]);
+  const manages = canOpen(user, 'integrations');
+  const status = useApi(() => (manages ? getIntegrationStatus() : Promise.resolve(null)), [manages]);
   const [selected, setSelected] = useState(null);
   const [managing, setManaging] = useState(false);
   const listed = repos.data?.repositories ?? [];
@@ -189,40 +196,36 @@ function BitbucketPage() {
   };
 
   return (
-    <div className="page">
-      <section className="page-hero page-hero-split">
-        <div className="hero-text">
-          <p className="eyebrow">Engineering</p>
-          <h1>Bitbucket repositories</h1>
-          <p className="page-lede">Repositories linked to this app, with their branches.</p>
-        </div>
-        {repos.data && <HeroStats items={bitbucketStats(repos.data)} />}
-      </section>
-
-      {user?.isAdmin && status.data && (
-        <section className="dashboard-section">
-          <div className="section-head">
-            <h2>Linked repositories</h2>
+    <div className="page repositories-page">
+      <PageIntro title="Repositories">
+        <IntroText stats={repos.data && bitbucketStats(repos.data)}>
+          Bitbucket and GitHub repositories linked to this app, with their branches.
+        </IntroText>
+      </PageIntro>
+      <section className="dashboard-section repo-linked">
+        <div className="section-head repo-head">
+          <h2>Linked repositories</h2>
+          <p className="settings-hint">{repos.data?.workspace && `Bitbucket workspace: ${repos.data.workspace}`}</p>
+          {manages && status.data && (
             <button type="button" className="button button-secondary" onClick={() => setManaging((open) => !open)} aria-expanded={managing}>
               {managing ? 'Done' : 'Add / remove repositories'}
             </button>
-          </div>
-          {managing && (
-            <div className="edit-panel">
-              <RepositoryEditor status={status.data} product={status.data.product} onChange={scopeChanged} />
-            </div>
           )}
-        </section>
-      )}
+        </div>
+        {managing && status.data && (
+          <div className="edit-panel">
+            <RepositoryEditor status={status.data} product={status.data.product} onChange={scopeChanged} />
+          </div>
+        )}
+      </section>
 
-      <ApiState state={repos} service="bitbucket" loadingText="Loading repositories from Bitbucket…">
+      <ApiState state={repos} service="bitbucket" loadingText="Loading repositories…">
         {(data) => (
           <>
-            <p className="settings-hint">Workspace: {data.workspace}</p>
             {data.repositories.length === 0 && (
               <p className="status-text">
                 No repositories are linked to {product?.label ?? 'this product'} yet.
-                {user?.isAdmin ? ' Use Add / remove repositories above.' : ' An admin can add them.'}
+                {manages ? ' Use Add / remove repositories above.' : ' A super admin can add them.'}
               </p>
             )}
             <div className="repo-grid">

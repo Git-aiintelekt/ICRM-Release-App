@@ -77,7 +77,7 @@ class GalleryInline(admin.TabularInline):
 class ItemInline(admin.TabularInline):
     model = ReleaseItem
     extra = 0
-    fields = ["category", "jira_id", "title", "description", "display_order"]
+    fields = ["category", "jira_id", "title", "description", "approved", "display_order"]
     show_change_link = True
     ordering = ["category", "display_order", "id"]
 
@@ -165,16 +165,16 @@ class ItemScreenshotInline(GalleryInline):
 
 @admin.register(ReleaseItem)
 class ReleaseItemAdmin(admin.ModelAdmin):
-    list_display = ["title", "jira_id", "category", "release_version", "display_order", "edited_at"]
+    list_display = ["title", "jira_id", "category", "release_version", "approved", "display_order", "edited_at"]
     list_display_links = ["title"]
-    list_filter = ["category", "release_version"]
+    list_filter = ["approved", "category", "release_version"]
     list_select_related = ["release_version"]
     search_fields = ["title", "description", "jira_id", "release_version__version"]
     ordering = ["-release_version__release_date", "category", "display_order"]
     autocomplete_fields = ["release_version"]
     readonly_fields = ["edited_at", "created_at", "updated_at"]
     fieldsets = [
-        (None, {"fields": ["release_version", "category", "jira_id", "title", "description", "display_order"]}),
+        (None, {"fields": ["release_version", "category", "jira_id", "title", "description", "approved", "display_order"]}),
         ("History", {"classes": ["collapse"], "fields": ["edited_at", "created_at", "updated_at"]}),
     ]
     inlines = [ItemScreenshotInline]

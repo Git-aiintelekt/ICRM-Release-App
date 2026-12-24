@@ -4,6 +4,7 @@ from django.urls import include, path, re_path
 
 from accounts import api as accounts_api
 from config.health import health
+from config.server_settings import server_settings
 from audit import api as audit_api
 from frontend_app.views import spa
 from integrations import api as integrations_api
@@ -25,13 +26,20 @@ api = [
     path("public/release-images/<int:image_id>", releases_api.public_release_image),
     path("products", releases_api.list_products),
     path("public/product", releases_api.public_product),
+    path("public/assistant/ask", releases_api.public_assistant_ask),
     path("admin/products/<int:product_id>/public-key", releases_api.new_public_key),
     path("admin/products", releases_api.add_product),
     path("admin/products/<int:product_id>", releases_api.remove_product),
     path("integrations/products/<int:product_id>/repositories", integrations_api.product_repository_add),
-    path("integrations/products/<int:product_id>/repositories/<str:slug>", integrations_api.product_repository_remove),
+    # <path:slug>: a GitHub repository is owner/name.
+    path("integrations/products/<int:product_id>/repositories/<path:slug>", integrations_api.product_repository_remove),
+    path("integrations/products/<int:product_id>/jira-rules", integrations_api.client_rule_list),
+    path("integrations/products/<int:product_id>/jira-rules/import", integrations_api.client_issue_import),
+    path("integrations/products/<int:product_id>/jira-rules/<int:rule_id>", integrations_api.client_rule_remove),
     path("health", health),
     path("auth/options", accounts_api.auth_options),
+    path("auth/register/code", accounts_api.register_code),
+    path("auth/register/verify", accounts_api.register_verify),
     path("auth/register", accounts_api.register),
     path("auth/login", accounts_api.login),
     path("auth/logout", accounts_api.logout),
@@ -47,21 +55,43 @@ api = [
     path("admin/releases/<int:release_id>", releases_api.release_detail),
     path("admin/releases/<int:release_id>/items", releases_api.add_item),
     path("admin/releases/<int:release_id>/items/import", releases_api.import_items),
+    path("admin/releases/<int:release_id>/approval", releases_api.approve_release),
     path("admin/releases/<int:release_id>/images", releases_api.add_image),
     path("admin/releases/<int:release_id>/notes-file", releases_api.release_notes_file),
     path("admin/releases/<int:release_id>/email", releases_api.email_release),
+    path("admin/releases/<int:release_id>/email/preview", releases_api.email_preview),
+    path("admin/email-settings", releases_api.email_settings),
+    path("ai/chat", releases_api.ai_chat),
+    path("assistant/ask", releases_api.assistant_ask),
+    path("admin/ai/release-summary", releases_api.ai_release_summary),
+    path("admin/ai/email-message", releases_api.ai_email_message),
+    path("admin/email-contacts", releases_api.email_contact_add),
+    path("admin/email-contacts/<int:contact_id>", releases_api.email_contact_remove),
+    path("admin/email-logos", releases_api.email_logos),
+    path("admin/email-logos/<int:logo_id>", releases_api.email_logo_remove),
+    path("admin/email-logos/<int:logo_id>/image", releases_api.email_logo_image),
+    path("admin/email-templates", releases_api.email_template_add),
+    path("admin/email-templates/<int:template_id>", releases_api.email_template_change),
     path("admin/release-items/<int:item_id>", releases_api.item_detail),
+    path("admin/release-items/<int:item_id>/approval", releases_api.approve_item),
+    path("admin/release-items/<int:item_id>/safe", releases_api.mark_item_safe),
     path("admin/release-images/<int:image_id>", releases_api.image_detail),
+    path("admin/server-settings", server_settings),
     path("admin/users", accounts_api.list_users),
     path("admin/users/<int:user_id>", accounts_api.update_user),
+    path("admin/users/<int:user_id>/products", accounts_api.update_user_products),
+    path("admin/users/<int:user_id>/areas", accounts_api.update_admin_areas),
     path("admin/audit-log", audit_api.audit_log),
     path("admin/audit-log.csv", audit_api.audit_log_csv),
     # Live Jira Cloud / Bitbucket Cloud data (integrations/api.py).
     path("integrations/status", integrations_api.status),
     path("integrations/refresh", integrations_api.refresh),
+    path("integrations/cache/clear", integrations_api.clear_cache),
     path("integrations/credentials", integrations_api.credentials_settings),
+    path("integrations/credentials/reveal", integrations_api.credential_reveal),
     path("integrations/release-notes/versions", integrations_api.release_versions),
     path("integrations/release-notes/draft", integrations_api.release_draft),
+    path("integrations/release-notes/branches", integrations_api.release_branch_search),
     path("integrations/scope", integrations_api.scope_add),
     path("integrations/scope/<int:scope_id>", integrations_api.scope_remove),
     path("integrations/dashboard", integrations_api.dashboard),
@@ -70,9 +100,10 @@ api = [
     path("integrations/jira/issues", integrations_api.jira_issues),
     path("integrations/jira/releases", integrations_api.jira_releases),
     path("integrations/bitbucket/repositories", integrations_api.bitbucket_repositories),
-    path("integrations/bitbucket/repositories/<str:slug>/branches", integrations_api.bitbucket_branches),
-    path("integrations/bitbucket/repositories/<str:slug>/commits", integrations_api.bitbucket_commits),
-    path("integrations/bitbucket/repositories/<str:slug>/pullrequests", integrations_api.bitbucket_pull_requests),
+    # Bitbucket and GitHub repositories alike (repos.Client); <path:slug> because a GitHub one is owner/name.
+    path("integrations/bitbucket/repositories/<path:slug>/branches", integrations_api.bitbucket_branches),
+    path("integrations/bitbucket/repositories/<path:slug>/commits", integrations_api.bitbucket_commits),
+    path("integrations/bitbucket/repositories/<path:slug>/pullrequests", integrations_api.bitbucket_pull_requests),
 ]
 
 urlpatterns = [

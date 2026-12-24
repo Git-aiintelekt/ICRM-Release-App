@@ -25,6 +25,10 @@ class IntegrationTestCase(SimpleTestCase):
         # The admin's branch / fix version scope (a database table): empty unless a test sets it.
         self.scope = {"branches": {}, "fixVersions": [], "jiraProjects": [], "versionStarts": {}, "entries": []}
         mock.patch("integrations.scope.current", side_effect=lambda: self.scope).start()
+        self.access = None  # the person's products {id: Jira projects} (a database table); None: no limits
+        mock.patch("releases.access.for_user", side_effect=lambda user: self.access).start()
+        self.hidden_versions = set()  # versions hidden because their release branch was removed (a database table)
+        mock.patch("integrations.scope.hidden_versions", side_effect=lambda product_id: self.hidden_versions).start()
         self.jira_projects = []  # projects admins added on top of JIRA_PROJECT_KEYS
         mock.patch("integrations.scope.jira_projects", side_effect=lambda: self.jira_projects).start()
         # Connection settings saved on Settings → Integrations (a database table): none, so .env (TEST_SETTINGS) applies.

@@ -6,30 +6,36 @@ a commit mentioning a key says nothing about whether the issue is done.
 """
 import re
 import urllib.parse
+from concurrent.futures import ThreadPoolExecutor
 
 from django.conf import settings
 
 from . import cache, credentials, jira_client, scope
 from .http import BadQuery, NotConfigured, NotFoundUpstream, basic_auth, request_json
+from .repo_names import SLUG_RE, is_github, is_valid
 
 SERVICE = "Bitbucket"
-SLUG_RE = re.compile(r"^[A-Za-z0-9._-]{1,100}$")
 BRANCH_RE = re.compile(r"^(?!.*\.\.)[A-Za-z0-9._/\-]{1,200}$")  # git forbids ".." in branch names
 PR_STATES = ("OPEN", "MERGED", "DECLINED", "SUPERSEDED")
 MAX_PAGE_SIZE = 50
+# Reading a version's commits (release notes from a release branch): 100 per page, so at most 5,000 commits.
+MAX_COMMIT_PAGES = 50
+PARALLEL_PAGES = 8
+RELEASE_BRANCH_PAGES = 10
 
 
 def base_repositories() -> list[str]:
-    """BITBUCKET_REPOSITORIES from .env."""
-    return [slug for slug in settings.BITBUCKET_REPOSITORIES if SLUG_RE.match(slug)]
+    """BITBUCKET_REPOSITORIES from .env (GitHub ones, owner/name, may be listed there too)."""
+    return [slug for slug in settings.BITBUCKET_REPOSITORIES if is_valid(slug)]
 
 
 def repositories(product=None) -> list[str]:
-    """The .env repositories an admin hasn't removed, then the ones added on the Bitbucket page. With a product: only
-    those linked to it (releases.ProductRepository), which is what every screen shows."""
+    """Every repository of the app, Bitbucket and GitHub (repo_names): the .env ones an admin hasn't removed, then the
+    ones added in the app. With a product: only those linked to it (releases.ProductRepository), which is what every
+    screen shows."""
     added, hidden = scope.repository_changes()
     base = [slug for slug in base_repositories() if slug not in hidden]
-    every = base + [slug for slug in added if slug not in base and SLUG_RE.match(slug)]
+    every = base + [slug for slug in added if slug not in base and is_valid(slug)]
     if product is None:
         return every
     from releases.products import repository_slugs  # releases imports this app: imported here, not at the top
@@ -45,15 +51,20 @@ def _auth() -> str | None:
     return None
 
 
+def own_repositories(product=None) -> list[str]:
+    """The Bitbucket ones only."""
+    return [slug for slug in repositories(product) if not is_github(slug)]
+
+
 def is_configured() -> bool:
-    return bool(credentials.get("BITBUCKET_WORKSPACE") and repositories() and _auth())
+    return bool(credentials.get("BITBUCKET_WORKSPACE") and own_repositories() and _auth())
 
 
 def missing_settings() -> list[str]:
     missing = []
     if not credentials.get("BITBUCKET_WORKSPACE"):
         missing.append("BITBUCKET_WORKSPACE")
-    if not repositories():
+    if not own_repositories():
         missing.append("BITBUCKET_REPOSITORIES")
     if not _auth():
         missing.append("BITBUCKET_EMAIL + BITBUCKET_API_TOKEN (or BITBUCKET_ACCESS_TOKEN)")
@@ -159,7 +170,7 @@ class BitbucketClient:
         self.workspace = credentials.get("BITBUCKET_WORKSPACE")
 
     def _repo(self, slug: str) -> str:
-        if slug not in repositories():
+        if is_github(slug) or slug not in repositories():
             raise BadQuery(f"Repository {slug!r} is not in this app's repository list.")
         return self._repo_path(slug)
 
@@ -265,6 +276,43 @@ class BitbucketClient:
             return _page(data, [pull_request_json(p, slug) for p in data.get("values") or []])
         return cache.cached(SERVICE, "pullrequests", [slug, params], fetch)
 
+    def release_branch_names(self, slug: str, pattern: str) -> list[str]:
+        """Names of the branches containing `pattern` (release notes from release branches)."""
+        def fetch():
+            names, page = [], 1
+            while page <= RELEASE_BRANCH_PAGES:
+                data = self._call(f"{self._repo(slug)}/refs/branches", {"q": f'name ~ "{pattern}"', "pagelen": 100,
+                                                                         "page": page})
+                names += [b.get("name") for b in data.get("values") or []]
+                if not data.get("next"):
+                    break
+                page += 1
+            return names
+        return cache.cached(SERVICE, "release-branches", [slug, pattern], fetch)
+
+    def version_commit_messages(self, slug: str, branch: str, previous: str | None) -> dict:
+        """{messages, cut}: the messages of the commits on `branch` that aren't on `previous` (newest first), and
+        whether MAX_COMMIT_PAGES cut the list short. Pages are read PARALLEL_PAGES at a time, messages only."""
+        params = {"include": _branch(branch), **({"exclude": _branch(previous)} if previous else {}), "pagelen": 100,
+                  "fields": "next,values.message"}
+        path = f"{self._repo(slug)}/commits"
+
+        def page(number):
+            return self._call(path, {**params, "page": number})
+
+        def fetch():
+            messages, start = [], 1
+            with ThreadPoolExecutor(max_workers=PARALLEL_PAGES) as pool:
+                while start <= MAX_COMMIT_PAGES:
+                    numbers = range(start, min(start + PARALLEL_PAGES, MAX_COMMIT_PAGES + 1))
+                    for data in pool.map(page, numbers):
+                        messages += [c.get("message") or "" for c in data.get("values") or []]
+                        if not data.get("next"):
+                            return {"messages": messages, "cut": False}
+                    start += PARALLEL_PAGES
+            return {"messages": messages, "cut": True}
+        return cache.cached(SERVICE, "version-commits", [slug, params], fetch)
+
     def check(self) -> dict:
-        repo = self.repository(repositories()[0])
+        repo = self.repository(own_repositories()[0])
         return {"repository": repo["fullName"]}

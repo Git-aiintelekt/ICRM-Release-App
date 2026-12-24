@@ -74,7 +74,7 @@ function ScopeSettings({ status, onChange }) {
     <section className="scope-settings">
       <h3 className="integration-subhead">What the screens show</h3>
       <p className="settings-hint">
-        Add branches to show only those branches&apos; details, commits and pull requests on the Bitbucket, Commits and
+        Add branches to show only those branches&apos; details, commits and pull requests on the Repositories, Commits and
         Dashboard pages. Add Jira fix versions to limit the Dashboard counts and the Jira ticket list to those versions. Add
         Jira projects to include a new project&apos;s tickets everywhere. This applies to everyone; with no branches or fix
         versions added, everything is shown.
@@ -87,12 +87,12 @@ function ScopeSettings({ status, onChange }) {
 
       <div className="scope-grid">
         <div className="scope-block">
-          <h4>Bitbucket repositories of {status.product.label}</h4>
+          <h4>Repositories of {status.product.label}</h4>
           <RepositoryEditor status={status} product={status.product} onChange={onChange} />
         </div>
 
         <div className="scope-block">
-          <h4>Bitbucket branches</h4>
+          <h4>Branches</h4>
           {status.bitbucket.repositories.length === 0 ? (
             <p className="cell-sub">{status.product.label} has no repositories yet.</p>
           ) : (

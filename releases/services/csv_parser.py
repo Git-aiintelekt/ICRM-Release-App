@@ -12,10 +12,12 @@ import csv
 import io
 import re
 
+from ..models import ReleaseItem
 from .docx_parser import JIRA_RE, LABEL_TO_CATEGORY, MAX_BYTES, ParsedDoc, _parse_date, _parse_month_year
 from .release_categorizer import categorize
 
 MAX_ROWS = 1000
+NO_VERSION = "No version number was found: add a Version column or type it below."
 
 COLUMNS = {
     "version": ("version", "release", "release version"),
@@ -35,7 +37,7 @@ CATEGORY_NAMES = {
     "fixes": "BUG_FIX",
 }
 UPCOMING_WORDS = re.compile(r"upcoming|coming soon|planned|not yet released|scheduled", re.I)
-LIMITS = {"title": 500, "description": 1000, "jira_id": 20}
+LIMITS = {"title": 500, "description": ReleaseItem.DESCRIPTION_MAX, "jira_id": 20}
 
 
 class CsvParseError(ValueError):
@@ -139,5 +141,5 @@ def parse_csv(data: bytes) -> ParsedDoc:
     if not doc.items:
         doc.warnings.append("No changes were found in the CSV file.")
     if doc.version is None:
-        doc.warnings.append("No version number was found: add a Version column or type it below.")
+        doc.warnings.append(NO_VERSION)
     return doc

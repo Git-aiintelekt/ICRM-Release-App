@@ -21,7 +21,8 @@ The server needs the software below, a MySQL account, and a host name with an ht
 | Host name + certificate | e.g. `release-notes.staging.example.com` | Used in `ALLOWED_HOSTS`, `CSRF_TRUSTED_ORIGINS`, `APP_BASE_URL` |
 | Service wrapper | e.g. NSSM, or a Task Scheduler task at startup | Keeps the app running and restarts it |
 | SMTP account | Company relay or mailbox | Password reset and release emails |
-| Jira and Bitbucket API tokens | Optional at install | Can be entered later in the app (step 9) |
+| Jira and Bitbucket API tokens, GitHub token | Optional at install | Can be entered later in the app (step 9); GitHub only if GitHub repositories are used |
+| Anthropic API key | Optional | Turns on the AI assistant and writing help (Settings → Integrations, step 9). The server must reach `https://api.anthropic.com` over HTTPS, and the selected product's release notes are sent there with each AI request |
 
 The app keeps no state on the server besides the database and the upload folder (`UPLOAD_DIR`). Back both up.
 
@@ -70,7 +71,7 @@ notepad .env
 | `PUBLIC_RELEASE_NOTES` | `true` only if customers should open public links | Off by default |
 | `RELEASE_BRANCH_SYNC` | Leave out (on), or `false` | On: published releases add the Jira issues committed to their release branch later, by themselves, and they show publicly too |
 | `SECURE_SSL_REDIRECT`, `SECURE_HSTS_SECONDS` | `true`, `31536000` | Only once the site works over https |
-| `JIRA_*`, `BITBUCKET_*` | leave empty, or fill in | Can be entered in the app instead (step 9) |
+| `JIRA_*`, `BITBUCKET_*`, `GITHUB_TOKEN` | leave empty, or fill in | Can be entered in the app instead (step 9) |
 
 Make each secret with:
 
@@ -147,20 +148,27 @@ The build ends with `✓ built in …` and creates `frontend\dist\index.html`.
 `setup` is safe to run again; it only adds what is missing. It:
 
 1. creates the database named in `DB_NAME` if it doesn't exist,
-2. runs every migration, including the products migrations `releases/0002` to `0004` (iCRM, IUC and Sales Audit are
-   created; existing versions and repositories become iCRM's),
+2. runs every migration, including the products migrations `releases/0002` to `0004` (iCRM, now named C360 by `0009`, IUC and Sales Audit are
+   created; existing versions and repositories become C360's),
 3. marks the Latest version of each product,
-4. creates the default admin **`releasemanager` / `releasemanager`** when there are no users.
+4. creates the default logins **`superadmin@aiintelekt.com` / `superadmin`** (everything) and **`admin@aiintelekt.com` /
+   `admin`** (release notes only) when there are no users (set `DEFAULT_SUPERADMIN_EMAIL` and `DEFAULT_ADMIN_EMAIL` in
+   `.env` for other addresses), and renames an older `releasemanager` account to it, keeping its password.
 
 Expected output on a new database:
 
 ```
 Created the database <DB_NAME>.
 Tables are up to date.
-Created the default admin: releasemanager / releasemanager. Sign in and choose a new password; nothing else works for this account until you do.
+Created the default superadmin: superadmin@aiintelekt.com / superadmin. Sign in and choose a new password; nothing else works for this account until you do.
+Created the default admin: admin@aiintelekt.com / admin. Sign in and choose a new password; nothing else works for this account until you do.
 ```
 
-The default admin can do nothing but change its password until it does (step 9).
+The default logins can do nothing but change their password until they do (step 9).
+
+**A database that has users already** (an update): run `.venv\Scripts\python manage.py default_logins` once. It creates the
+`superadmin` login and makes the `admin` login a limited admin with the same password; other `FULLADMIN` users stay super
+admins. Sign in as `superadmin` and change its password right away.
 
 ### How the database is created
 
@@ -179,9 +187,17 @@ There is no SQL file to import: `setup` builds everything (`accounts/management/
 | Django's own | `django_migrations`, `django_session`, `django_content_type`, `auth_*`, `django_admin_log` |
 | `accounts`, `audit`, `jira`, `releases` 0001 | The original tables (`app_user`, `app_user_security_group`, `audit_log`, `release_version`, `release_item`, `release_image`, `release_upload`, `jira_*`) with `CREATE TABLE IF NOT EXISTS`, so existing tables and data are kept |
 | `accounts` later migrations | `revoked_token`, `user_token_cutoff` (signed-out tokens) |
-| `integrations` | `integration_scope`, `integration_credential` (0006 only adds a choice: no SQL runs) |
+| `integrations` | `integration_scope`, `integration_credential` (0006, 0007 and 0008 only add choices: no SQL runs) |
 | `releases` 0002 | `release_product`, `release_product_repository`; iCRM, IUC, Sales Audit; `release_version.product_id`; the `.env` repositories linked to iCRM |
 | `releases` 0003, 0004 | `release_product.parent_id` (clients) and `release_product.public_key` (one random key per product) |
+| `releases` 0005 | New tables `release_email_contact` (saved To / Cc addresses per product or client) and `release_email_template` (saved messages); existing tables are not changed |
+| `releases` 0006 | `release_item.approved`: every existing change starts as a **draft**, so approve changes before the next download or email |
+| `releases` 0007 | `release_item.sensitive_cleared`. Changes that look sensitive are hidden at once: check them with the **Sensitive info** button on Release Notes |
+| `releases` 0008 | `release_item.description` becomes `mediumtext` (descriptions up to 2,000 characters). Afterwards run `.venv\Scripts\python manage.py refill_descriptions` to see which old descriptions were cut, then again with `--apply` to read them from Jira again; approved ones it changes go back to draft |
+| `releases` 0009 | The product **iCRM** is renamed **C360**; everything under it stays the same |
+| `releases` 0010 | New table `release_user_access`: the products and clients each user sees |
+| `accounts` 0004 | New table `admin_areas`: the menus and Settings tabs chosen for each admin; existing tables are not changed |
+| `releases` 0011 | New table `release_email_logo` (logos for emails; the files are in `UPLOAD_DIR`); existing tables are not changed |
 
 4. **Mark Latest** for each product (nothing to do on an empty database), then **create the default admin** when there
    are no users.
@@ -189,7 +205,7 @@ There is no SQL file to import: `setup` builds everything (`accounts/management/
 | Situation | What `setup` does |
 | --- | --- |
 | `DB_NAME` doesn't exist | Creates the database, every table, the three products and the default admin |
-| An existing database from an older version | Adds only the missing tables and migrations; data stays, and existing versions become iCRM's |
+| An existing database from an older version | Adds only the missing tables and migrations; data stays, and existing versions become C360's |
 | Already up to date | Nothing; safe to run on every deployment |
 
 **MySQL permission:** `DB_USER` needs the right to create a database and tables. If staging's database user may not
@@ -292,17 +308,25 @@ internet reach only `/public/`, `/assets/`, `/favicon.ico` and `/api/public/`, a
 
 Do this once, together with the release manager, at `https://<host name>`.
 
-1. **Change the default password.** Sign in as `releasemanager` / `releasemanager`. The app asks for a new password (at
+1. **Change both default passwords.** Sign in as `superadmin@aiintelekt.com` / `superadmin`, then as
+   `admin@aiintelekt.com` / `admin`; do the next steps as the super admin. The app asks for a new password (at
    least 8 characters) before anything else works.
 2. **Connect Jira and Bitbucket** (if not set in `.env`): **Settings / Integrations → Integrations → Jira and Bitbucket
-   connection**. Enter the Jira site URL, email and API token, and the Bitbucket workspace, email and API token, then
-   **Save** and **Refresh and test connections**. Tokens are stored encrypted and never shown again.
-3. **Set up products and clients:** **Settings → Products**. iCRM, IUC and Sales Audit exist already; add each IUC client
-   and link its Bitbucket repository.
-4. **Grant access:** **Settings → Users & access**. Give `FULLADMIN` (admin) or `JIRA_VIEWER` (Jira and Bitbucket
-   pages) to the people who need it. Self sign-up is limited to `@aiintelekt.com` addresses unless `.env` says
+   connection**. Enter the Jira site URL, email and API token, and the Bitbucket workspace, email and API token (and,
+   for GitHub repositories, the GitHub token), then **Save** and **Refresh and test connections**. Tokens are stored
+   encrypted and shown masked; the eye shows one in full only after the admin re-enters their password (audited).
+3. **Set up products and clients:** **Settings → Products**. C360, IUC and Sales Audit exist already; add each IUC client
+   and link its repository (a Bitbucket slug, or a GitHub `owner/name`).
+4. **Grant access:** **Settings → Users & access**. Users and Jira viewers see no release notes until their products and
+   clients are chosen under **Can see → Configure**; after an update from before `releases/0010` do this for the existing accounts too. Choose super admin (`FULLADMIN`), admin (`RELEASE_ADMIN`, release
+   notes only) or Jira viewer (`JIRA_VIEWER`, Jira and Bitbucket pages) to the people who need it. Self sign-up emails a code to the new address, so it needs `EMAIL_MODE=smtp`; it is limited to `@aiintelekt.com` addresses unless `.env` says
    otherwise.
-5. **Check email:** on a server shell, `.venv\Scripts\python manage.py send_test_email you@aiintelekt.com` prints the
+5. **AI (optional):** **Settings → Integrations → Anthropic API key (AI)**, **Save**, then reload the
+   page: the **Write with AI** buttons appear, and the robot's chat sends questions it doesn't recognise to Claude.
+   Skip it to keep the AI features off (the robot assistant works without it). With a key, each AI request sends the
+   selected product's release notes to `https://api.anthropic.com`.
+6. **Turn off unused pages (optional):** **Settings → Menu** (also the walking **Robot assistant**).
+7. **Check email:** on a server shell, `.venv\Scripts\python manage.py send_test_email you@aiintelekt.com` prints the
    mode and host and whether sending worked.
 
 ## Step 10: Verify
@@ -312,10 +336,12 @@ Do this once, together with the release manager, at `https://<host name>`.
 | App is up | `curl http://127.0.0.1:8000/api/health` on the server | `{"status":"ok","database":"ok"}` (503 = database unreachable) |
 | Through the proxy | Open `https://<host name>/api/health` | the same, over https |
 | Configuration | `.venv\Scripts\python manage.py check --deploy` | no errors (warnings about HSTS are expected until step 3's https settings are on) |
-| Migrations | `.venv\Scripts\python manage.py showmigrations releases` | `[X]` on 0001 to 0004 |
+| Migrations | `.venv\Scripts\python manage.py showmigrations releases integrations` | `[X]` on every line (releases up to 0011, integrations up to 0009) |
 | Sign-in | Sign in with the new admin password | Dashboard opens |
-| Integrations | Dashboard → Integration health | Jira and Bitbucket **Connected** |
-| Products | Header → Product dropdown | iCRM, IUC, Sales Audit (and the clients added) |
+| Integrations | Settings → Integrations → Refresh and test connections | Jira and Bitbucket **Connected** |
+| Robot assistant | Click the robot (or **✦ Ask**) → "Open tickets" | The latest release's Jira counts and open tickets |
+| AI (if a key was entered) | Edit a release → **Write with AI** | A summary and highlights in the form |
+| Products | Header → Product dropdown | C360, IUC, Sales Audit (and the clients added) |
 | Public link (if switched on) | Settings → Products → Copy, open in a private window | Release notes without Jira numbers, no sign-in |
 | Uploads | Publish a test version with a screenshot, then delete it | Screenshot shows; file appears in `UPLOAD_DIR\release-images` |
 

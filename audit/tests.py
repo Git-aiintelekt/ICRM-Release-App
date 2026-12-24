@@ -3,10 +3,11 @@ from unittest import mock
 
 from django.db import DatabaseError
 from django.test import SimpleTestCase
-from rest_framework.test import APIRequestFactory
+from rest_framework.test import APIRequestFactory, force_authenticate
 
-from audit.api import _csv_cell
+from audit.api import _csv_cell, audit_log, audit_log_csv
 from config.health import health
+from integrations.tests.fakes import FakeUser
 
 
 class CsvCellTests(SimpleTestCase):
@@ -18,6 +19,21 @@ class CsvCellTests(SimpleTestCase):
         self.assertEqual(_csv_cell("Mozilla/5.0"), "Mozilla/5.0")
         self.assertEqual(_csv_cell(None), "")
         self.assertEqual(_csv_cell(42), "42")
+
+
+class AuditAccessTests(SimpleTestCase):
+    def test_admins_read_the_log_and_others_do_not(self):
+        rows = mock.MagicMock()
+        rows.__getitem__.return_value = []
+        rows.count.return_value = 0
+        with mock.patch("audit.api._filtered", return_value=(rows, {"offset": 0, "limit": 50})), \
+                mock.patch("config.api.record", create=True):
+            for user, status in ((FakeUser(admin=True, superadmin=False), 200), (FakeUser(admin=True), 200),
+                                 (FakeUser(jira=True), 403), (FakeUser(), 403)):
+                for view in (audit_log, audit_log_csv):
+                    request = APIRequestFactory().get("/api/admin/audit-log")
+                    force_authenticate(request, user=user)
+                    self.assertEqual(view(request).status_code, status, view.__name__)
 
 
 class HealthTests(SimpleTestCase):

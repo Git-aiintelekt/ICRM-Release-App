@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { useAuth } from '../context/AuthContext';
+import PasswordInput from '../components/PasswordInput';
 
-// Shown instead of every page while the signed-in account still has the default password (releasemanager / releasemanager).
+// Shown instead of every page while the signed-in account still has the default password (admin@aiintelekt.com / admin).
 function ChangePasswordPage() {
   const { user, changePassword, logout } = useAuth();
   const [current, setCurrent] = useState('');
@@ -41,9 +42,7 @@ function ChangePasswordPage() {
         <form className="auth-form" onSubmit={handleSubmit} noValidate>
           <label className="field">
             <span>Current password</span>
-            <input
-              className="input"
-              type="password"
+            <PasswordInput
               value={current}
               onChange={(event) => setCurrent(event.target.value)}
               autoComplete="current-password"
@@ -53,9 +52,7 @@ function ChangePasswordPage() {
           </label>
           <label className="field">
             <span>New password</span>
-            <input
-              className="input"
-              type="password"
+            <PasswordInput
               value={password}
               onChange={(event) => setPassword(event.target.value)}
               autoComplete="new-password"
@@ -66,9 +63,7 @@ function ChangePasswordPage() {
           </label>
           <label className="field">
             <span>Confirm new password</span>
-            <input
-              className="input"
-              type="password"
+            <PasswordInput
               value={confirm}
               onChange={(event) => setConfirm(event.target.value)}
               autoComplete="new-password"

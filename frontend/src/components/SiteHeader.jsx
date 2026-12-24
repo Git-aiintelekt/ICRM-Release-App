@@ -1,95 +1,116 @@
+import { useState } from 'react';
 import { useAuth } from '../context/AuthContext';
+import { setHeaderActionsPlace } from '../lib/headerActionsPlace';
+import { publicKeyOf } from '../lib/navigation';
+import { versionAnchor } from '../lib/releaseFormat';
 import { Link, navigate } from '../lib/router';
+import { usePublicInfo } from '../lib/usePublicInfo';
 import ProductPicker from './ProductPicker';
-import ThemeMenu from './ThemeMenu';
+import { canOpen } from '../lib/areas';
 
 const LOGO_URL = `${import.meta.env.BASE_URL}favicon.ico`;
+export const OPEN_ASSISTANT_EVENT = 'assistant:open';
 
-// The page links live in the left sidebar (AppSidebar); on narrow screens the menu button opens it.
-// The public release notes page shows only the brand and the theme menu: no navigation, no sign-in.
-function SiteHeader({ pathname, publicPage, menuOpen, onToggleMenu }) {
-  const { user, checking, logout, logoutEverywhere } = useAuth();
+// Search the selected product's release notes from any page, and open the robot assistant. home: the page that shows
+// them (the public page's own address there).
+export function HeaderTools({ assistant, home = '/', placeholder = 'Search release notes or Jira ID…' }) {
+  const [text, setText] = useState('');
+  const search = (event) => {
+    event.preventDefault();
+    const q = text.trim();
+    navigate(q ? `${home}?q=${encodeURIComponent(q)}` : home);
+  };
+  return (
+    <div className="header-tools">
+      <form className="header-search" role="search" onSubmit={search}>
+        <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+          <circle cx="11" cy="11" r="7" />
+          <path d="M20 20l-3.5-3.5" />
+        </svg>
+        <input
+          type="search"
+          value={text}
+          onChange={(event) => setText(event.target.value)}
+          placeholder={placeholder}
+          aria-label="Search release notes"
+          name="release-search"
+          autoComplete="off"
+          spellCheck={false}
+        />
+      </form>
+      {assistant && (
+        <button type="button" className="header-ai" onClick={() => window.dispatchEvent(new Event(OPEN_ASSISTANT_EVENT))}>
+          <span aria-hidden="true">✦</span> Ask
+        </button>
+      )}
+    </div>
+  );
+}
 
-  if (publicPage) {
-    return (
-      <header className="site-header">
-        <div className="site-header-inner site-header-app">
-          <a href={pathname} className="brand">
-            <img src={LOGO_URL} alt="" className="brand-logo" width="32" height="32" />
-            <span>
-              Release <span className="brand-sub">Manager</span>
-            </span>
-          </a>
-          <div className="site-header-spacer" />
-          <div className="site-account">
-            <ThemeMenu />
-          </div>
-        </div>
-      </header>
-    );
-  }
+function Brand() {
+  return (
+    <>
+      <img src={LOGO_URL} alt="" className="brand-logo" width="32" height="32" />
+      <span>
+        Release <span className="brand-sub">Manager</span>
+      </span>
+    </>
+  );
+}
 
+// The public page: whose release notes these are, the latest version, the search and the robot. No sign-in, no menu.
+function PublicHeader({ pathname }) {
+  const info = usePublicInfo(publicKeyOf(pathname));
   return (
     <header className="site-header">
       <div className="site-header-inner site-header-app">
-        {user && (
-          <button
-            type="button"
-            className="icon-button menu-toggle"
-            aria-label={menuOpen ? 'Close navigation' : 'Open navigation'}
-            aria-expanded={Boolean(menuOpen)}
-            aria-controls="app-sidebar"
-            onClick={onToggleMenu}
-          >
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <path d={menuOpen ? 'M6 6l12 12M18 6L6 18' : 'M4 7h16M4 12h16M4 17h16'} />
-            </svg>
-          </button>
+        <a href={pathname} className="brand">
+          <Brand />
+        </a>
+        {info && (
+          <div className="public-header-info">
+            <strong className="public-header-name">{info.label}</strong>
+            {info.latestVersion && (
+              <a href={`#${versionAnchor(info.latestVersion)}`} className="public-header-latest">
+                Latest {info.latestVersion}
+              </a>
+            )}
+          </div>
         )}
-        <Link to="/" className="brand">
-          <img src={LOGO_URL} alt="" className="brand-logo" width="32" height="32" />
-          <span>
-            Release <span className="brand-sub">Manager</span>
-          </span>
-        </Link>
-        {user && !user.mustChangePassword && <ProductPicker canAdd={user.isAdmin} />}
+        <div className="site-header-spacer" />
+        {info && <HeaderTools assistant={info.robot} home={pathname} placeholder="Search release notes…" />}
+      </div>
+    </header>
+  );
+}
+
+// Signed in, on narrow screens: the row under the menu (TopMenu), with the pickers and the search; it scrolls away with the
+// page (the logo is in the menu, the name in the page footer). Signed out it is the page's header. The public release notes page has its own (PublicHeader).
+function SiteHeader({ pathname, publicPage, belowMenu }) {
+  const { user, checking } = useAuth();
+
+  if (publicPage) {
+    return <PublicHeader pathname={pathname} />;
+  }
+
+  return (
+    <header className={belowMenu ? 'site-header site-header-below' : 'site-header'}>
+      <div className="site-header-inner site-header-app">
+        {!belowMenu && (
+          <Link to="/" className="brand">
+            <Brand />
+          </Link>
+        )}
+        {user && !user.mustChangePassword && <ProductPicker canAdd={canOpen(user, 'products')} />}
 
         <div className="site-header-spacer" />
+        {/* The open page's own buttons (HeaderActions). */}
+        {belowMenu && <div id="header-actions" ref={setHeaderActionsPlace} className="header-actions" />}
+        {user && !user.mustChangePassword && <HeaderTools assistant={!user.hiddenMenus?.includes('robot')} />}
 
         <div className="site-account">
-          <ThemeMenu />
-          {checking ? null : user ? (
-            <>
-              <span className="account-name" title={user.email ?? user.username}>
-                {user.displayName || user.username}
-                {user.isAdmin && <span className="role-badge">Admin</span>}
-              </span>
-              <button
-                type="button"
-                className="button button-ghost"
-                onClick={() => {
-                  logout();
-                  navigate('/');
-                }}
-              >
-                Sign out
-              </button>
-              <button
-                type="button"
-                className="button button-ghost"
-                title="End your sign-in on every device, e.g. after losing a laptop"
-                onClick={() => {
-                  if (window.confirm('Sign out on every device, including this one?')) {
-                    logoutEverywhere()
-                      .then(() => navigate('/'))
-                      .catch((err) => window.alert(err.message));
-                  }
-                }}
-              >
-                Sign out everywhere
-              </button>
-            </>
-          ) : (
+          {/* Signed in: the account and Sign out are in the floating menu. */}
+          {!checking && !user && (
             <Link to={`/login?next=${encodeURIComponent(pathname)}`} className="button button-primary">
               Sign in
             </Link>

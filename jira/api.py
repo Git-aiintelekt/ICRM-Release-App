@@ -23,6 +23,13 @@ class JiraAccess(permissions.BasePermission):
         return False
 
 
+def _refuse_assigned(request) -> None:
+    """The imported list isn't split by product: not for a person who has only some products or clients."""
+    from releases import access
+    if access.for_user(request.user) is not None:
+        raise exceptions.PermissionDenied("This list covers every product and client. Use Jira Tickets instead.")
+
+
 def _seed_json(s) -> dict:
     return {"id": s.id, "type": s.type, "seedRef": s.seed_ref, "content": s.content, "displayOrder": s.display_order}
 
@@ -38,6 +45,7 @@ def _table_json(t) -> dict:
 @api_view(["GET"])
 @permission_classes([JiraAccess])
 def list_issues(request):
+    _refuse_assigned(request)
     issues = JiraIssue.objects.annotate(
         seed_n=Count("seeds", distinct=True), table_n=Count("tables", distinct=True)
     ).order_by("jira_id")
@@ -52,6 +60,7 @@ def list_issues(request):
 @api_view(["GET"])
 @permission_classes([JiraAccess])
 def issue_detail(request, jira_id):
+    _refuse_assigned(request)
     issue = JiraIssue.objects.filter(pk=jira_id).first()
     if issue is None:
         raise NotFound(f"Jira issue not found for {jira_id}")

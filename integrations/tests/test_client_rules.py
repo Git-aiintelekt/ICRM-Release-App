@@ -1,10 +1,14 @@
 """A client's own Jira issues on a shared release branch: rules, drafts, the release sync and the API (MOCKED)."""
+import io
+import zipfile
 from contextlib import nullcontext
+from pathlib import Path
 from unittest import mock
 
 from django.test import SimpleTestCase, override_settings
+from rest_framework.test import APIRequestFactory, force_authenticate
 
-from integrations import api, client_rules
+from integrations import api, client_rules, key_sheet
 from integrations import release_generator as g
 from integrations import release_sync
 
@@ -43,6 +47,29 @@ class MatchTests(SimpleTestCase):
         self.assertEqual(client_rules.field_texts({"value": "Citi", "child": {"value": "TT-Citi"}}), ["Citi", "TT-Citi"])
         self.assertEqual(client_rules.field_texts("TT-Citi"), ["TT-Citi"])
         self.assertEqual(client_rules.field_texts(None), [])
+
+    def test_an_issue_added_by_hand_to_another_client_is_not_this_ones(self):
+        citi = mock.Mock(id=9)
+        citi.name = "Citi"
+        row = lambda kind, value, repository, id=1: mock.Mock(id=id, kind=kind, value=value, repository=repository)
+
+        def rows(**where):
+            found = ([row("CLIENT_ISSUE", "CS-9", "9"), row("CLIENT_ISSUE", "CS-10", "9")] if "repository__in" in where
+                     else [row("CLIENT_PROJECT", "CS", "7"), row("CLIENT_ISSUE", "CS-10", "7")])
+            return mock.Mock(order_by=lambda field: found)
+        with mock.patch("integrations.client_rules.IntegrationScope.objects.filter", side_effect=rows), \
+                mock.patch("integrations.client_rules.Product.objects") as clients:
+            clients.filter.return_value.exclude.return_value = [citi]
+            pb = client_rules.rules_for(mock.Mock(id=7, parent_id=1))
+            clients.filter.assert_called_once_with(parent_id=1)
+        self.assertEqual(pb["elsewhere"], [{"value": "CS-9", "client": "Citi"}])
+        self.assertEqual([k for k in ("CS-1", "CS-9", "CS-10") if client_rules.matches(k, None, pb)], ["CS-1", "CS-10"])
+        with mock.patch("integrations.client_rules.JiraClient") as jira:
+            jira.return_value.issue_statuses.return_value = {"CS-9": "Done", "CS-10": "Done"}
+            clause = client_rules.jql_clause(pb)
+        self.assertIn("AND key not in ", clause)
+        self.assertLess(clause.index("CS-9"), clause.index(" OR key in "))
+        self.assertIn("without 1 issue(s)", client_rules.describe(pb))
 
     def test_products_have_no_rules(self):
         with mock.patch("integrations.client_rules.IntegrationScope.objects") as rows:
@@ -145,6 +172,39 @@ class ApiTests(IntegrationTestCase):
         self.assertEqual(self.add(kind="project", values=["C T"]).status_code, 400)
         self.assertEqual(self.add(kind="issue", values=["ICRM"]).status_code, 400)
         self.assertEqual(self.add(kind="project", values=[]).status_code, 400)
+
+    def import_file(self, name, content, user=ADMIN, known=("CS-1", "CS-2")):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        self.rows.objects.filter.return_value.values_list.return_value = ["CS-2"]  # added earlier
+        with mock.patch("integrations.api.JiraClient") as jira:
+            jira.return_value.issue_statuses.side_effect = lambda keys: {k: {} for k in known if k in keys}
+            request = APIRequestFactory().post("/x", {"file": SimpleUploadedFile(name, content)}, format="multipart")
+            force_authenticate(request, user=user)
+            return api.client_issue_import(request, product_id=12)
+
+    def test_an_imported_file_adds_the_issues_jira_has_and_lists_the_others(self):
+        response = self.import_file("ids.csv", b"Title,Jira ID\nx,cs-1\nx,CS-2\n,\nx,CS-999\nx,hello\nx,CS-1\n")
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual([c.kwargs["value"] for c in self.rows.call_args_list], ["CS-1"])
+        self.assertEqual(response.data["added"], 1)
+        self.assertEqual([(r["row"], r["value"], r["reason"].split()[0]) for r in response.data["notAdded"]],
+                         [(3, "CS-2", "Already"), (5, "CS-999", "Not"), (6, "hello", "Not"), (7, "CS-1", "More")])
+        self.assertEqual(self.import_file("ids.csv", b"Jira ID\nCS-1\n", user=VIEWER).status_code, 403)
+        for name, content in (("ids.xls", b"x"), ("ids.xlsx", b"not a zip"), ("ids.csv", b"Jira ID\n")):
+            self.assertEqual(self.import_file(name, content).status_code, 400)
+
+    def test_the_sample_excel_is_read_once_filled_in(self):
+        sample = (Path(__file__).resolve().parents[2] / "frontend/public/samples/jira-ids-sample.xlsx").read_bytes()
+        self.assertEqual(key_sheet.read("s.xlsx", sample), [])
+        out = io.BytesIO()
+        with zipfile.ZipFile(io.BytesIO(sample)) as book, zipfile.ZipFile(out, "w") as filled:
+            for name in book.namelist():
+                filled.writestr(name, book.read(name).replace(b"</sheetData>", b'<row r="2"><c r="A2" t="s"><v>1</v></c></row>'
+                                                              b'<row r="4"><c r="A4" t="str"><v> CS-2 </v></c></row></sheetData>'))
+            filled.writestr("xl/sharedStrings.xml", '<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+                                                    "<si><t>no</t></si><si><r><t>CS</t></r><r><t>-1</t></r></si></sst>")
+        self.assertEqual(key_sheet.read("s.xlsx", out.getvalue()), [(2, "CS-1"), (4, "CS-2")])
+        self.assertEqual(key_sheet.read("s.csv", b"CS-1\nCS-2"), [(1, "CS-1"), (2, "CS-2")])  # no heading
 
     def test_issue_keys_are_imported_from_any_text(self):
         response = self.add(kind="issue", text="Key,Summary\nicrm-12,Fix\nCT-3,Report\nICRM-12,dup\n")

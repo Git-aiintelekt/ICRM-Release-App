@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { Link, navigate } from '../lib/router';
 import PasswordInput from '../components/PasswordInput';
+import { canOpen } from '../lib/areas';
 
 function ResetPasswordPage({ search }) {
   const { resetPassword } = useAuth();
@@ -25,7 +26,7 @@ function ResetPasswordPage({ search }) {
     setSubmitting(true);
     try {
       const user = await resetPassword(token, password);
-      navigate(user.isAdmin ? '/upload' : '/', { replace: true });
+      navigate(canOpen(user, 'import') ? '/upload' : '/', { replace: true });
     } catch (err) {
       setError(err.message);
       setSubmitting(false);

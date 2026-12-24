@@ -9,6 +9,7 @@ import { useAuth } from '../context/AuthContext';
 import { Link } from '../lib/router';
 import { getJiraIssueDetail, getJiraIssues } from '../services/jiraService';
 import { getIntegrationStatus } from '../services/integrationsService';
+import { canOpen } from '../lib/areas';
 
 // The imported 10.9 Jira list with seed and table data (unchanged from before the live integration).
 function ImportedJiraIssues() {
@@ -85,7 +86,7 @@ function JiraIntro() {
     >
       Live tickets from Jira (projects {keys.join(', ') || '…'})
       {SHOW_IMPORTED ? ', and the imported Jira list with its seed and table data.' : '.'}
-      {user?.isSuperAdmin && (
+      {canOpen(user, 'integrations') && (
         <>
           {' '}
           <Link to="/settings#integrations">Add or remove Jira projects</Link>

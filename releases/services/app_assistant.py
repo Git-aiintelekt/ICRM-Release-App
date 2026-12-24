@@ -8,7 +8,9 @@ understood=False and the list of what it can do (the chat may then ask Claude, w
 """
 import re
 
-from releases.services.release_json import all_releases_json
+from accounts.areas import can_open
+from releases import access
+from releases.services.release_json import all_releases_json, public_release_json
 
 CATEGORY_NAMES = {"NEW_FEATURE": "New", "IMPROVEMENT": "Improved", "BUG_FIX": "Fixed", "SECURITY": "Security"}
 CATEGORY_WORDS = [  # (category, words that ask for it), checked in this order
@@ -33,6 +35,15 @@ HELP = """I answer from this app's data for **{who}**. Try:
 - **Compare 10.8.5 and 10.9.0**
 - **Versions**: every published version
 - **Find export**: changes that mention a word"""
+
+# The public page: release notes only, no Jira numbers or ticket counts.
+PUBLIC_HELP = """I answer from the release notes of **{who}**. Try:
+- **What's new in 10.9.0?** (or just **latest**)
+- **Security fixes** / **new features** / **improvements** in a version
+- **Compare 10.8.5 and 10.9.0**
+- **Versions**: every published version
+- **Find export**: changes that mention a word"""
+PUBLIC_NO_JIRA = "Jira tickets aren't shown on this page. Ask about a version, or type a word to find changes that mention it."
 
 SUGGESTIONS = ["What's new in the latest version?", "Open tickets", "Security fixes", "Versions"]
 
@@ -73,11 +84,14 @@ def _items(items: list[dict], with_key: bool) -> str:
 
 
 class Assistant:
-    def __init__(self, product, user, releases=None, counts=None, jira=None):
-        """releases / counts / jira: for tests; read from the database, the Dashboard and Jira otherwise."""
+    def __init__(self, product, user, releases=None, counts=None, jira=None, public=False):
+        """public: for the public page (answer_public), nothing about Jira. releases / counts / jira: for tests; read from the database, the Dashboard and Jira otherwise."""
         self.product, self.user = product, user
+        self.public = public
+        self.help = PUBLIC_HELP if public else HELP
         self.who = product.label
-        self.jira_access = bool(getattr(user, "can_view_jira", False) or getattr(user, "is_admin", False))
+        self.jira_access = (can_open(user, "jira", "dashboard") if getattr(user, "is_admin", False)
+                            else bool(getattr(user, "can_view_jira", False)))
         self._releases = releases
         self._counts = counts
         self._jira = jira
@@ -87,7 +101,8 @@ class Assistant:
     @property
     def releases(self) -> list[dict]:
         if self._releases is None:
-            self._releases = _sorted(all_releases_json(self.product))
+            self._releases = _sorted(access.limit_releases(all_releases_json(self.product),
+                                                           access.projects_for(self.user, self.product)))
         return self._releases
 
     def release(self, version: str | None) -> dict | None:
@@ -98,7 +113,7 @@ class Assistant:
     def count_rows(self) -> list[dict]:
         if self._counts is None:
             from integrations.api import release_counts
-            self._counts = release_counts(self.product)[0]
+            self._counts = release_counts(self.product, projects=access.projects_for(self.user, self.product))[0]
         return self._counts
 
     def jira_issue(self, key: str) -> dict | None:
@@ -113,7 +128,7 @@ class Assistant:
         q = " ".join((text or "").split())
         low = q.lower()
         if not q or low.strip("?!. ") in ("help", "hi", "hello", "hey", "menu", "what can you do", "commands"):
-            return _reply(HELP.format(who=self.who))
+            return _reply(self.help.format(who=self.who))
         versions = VERSION_RE.findall(q)
         keys = [k.upper() for k in KEY_RE.findall(q)]
         if keys:
@@ -205,6 +220,8 @@ class Assistant:
             return []
 
     def tickets(self, version, *, bugs: bool) -> dict:
+        if self.public:
+            return _reply(PUBLIC_NO_JIRA)
         if not self.jira_access:
             return _reply("Jira tickets are shown to admins and Jira viewers only. Ask an admin for Jira access.")
         try:
@@ -239,6 +256,8 @@ class Assistant:
                       suggestions=[f"Bugs in {v}", f"What's new in {v}?"])
 
     def ticket(self, key: str) -> dict:
+        if self.public:
+            return _reply(PUBLIC_NO_JIRA)
         found = [(r, i) for r in self.releases for i in r["items"] if (i.get("jiraId") or "").upper() == key]
         where = ", ".join(sorted({r["version"] for r, _ in found}, reverse=True))
         if not self.jira_access:
@@ -247,6 +266,8 @@ class Assistant:
             r, item = found[0]
             return _reply(f"**{item['title']}** is in {self.who} **{where}** ({CATEGORY_NAMES[item['category']]}).",
                           links=[{"label": "Show it on Release Notes", "to": f"/?q={key}"}])
+        if not found and access.for_user(self.user) is not None:  # any other ticket may be another client's
+            return _reply(f"{key} isn't in the release notes of **{self.who}** that you can see.")
         try:
             issue = self.jira_issue(key)
         except Exception as exc:  # noqa: BLE001
@@ -274,7 +295,7 @@ class Assistant:
     def search(self, text: str) -> dict:
         words = [w for w in re.findall(r"[a-z0-9]+", text.lower()) if len(w) > 2 and w not in STOP_WORDS]
         if not words:
-            return _reply("I didn't catch that. " + HELP.format(who=self.who), understood=False)
+            return _reply("I didn't catch that. " + self.help.format(who=self.who), understood=False)
         hits = []
         for r in self.releases:
             for i in r["items"]:
@@ -283,7 +304,7 @@ class Assistant:
                     hits.append((r, i))
         if not hits:
             return _reply(f"Nothing in the release notes of **{self.who}** mentions \"{' '.join(words)}\".\n"
-                          + HELP.format(who=self.who), understood=False)
+                          + self.help.format(who=self.who), understood=False)
         lines = [f"- **{r['version']}** {_line(i, self.jira_access)[2:]}" for r, i in hits[:LIST_MAX]]
         if len(hits) > LIST_MAX:
             lines.append(f"- … and {len(hits) - LIST_MAX} more")
@@ -293,3 +314,10 @@ class Assistant:
 
 def answer(text: str, *, product, user) -> dict:
     return Assistant(product, user).answer(text)
+
+
+def answer_public(text: str, *, product) -> dict:
+    """For the public page: only what that page shows (public_release_json: no Jira numbers, nothing hidden), whoever asks."""
+    releases = _sorted(public_release_json(all_releases_json(product)))
+    reply = Assistant(product, None, releases=releases, public=True).answer(text)
+    return {**reply, "suggestions": [s for s in reply["suggestions"] if not s.startswith(("Open tickets", "Bugs in"))]}

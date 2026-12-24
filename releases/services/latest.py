@@ -1,9 +1,11 @@
 """Which version is the latest: always the released version with the highest version number, per product.
 
-Upcoming versions never are. Kept in release_version.is_latest, and refreshed after every publish, edit and delete
+Upcoming versions, and versions hidden with their release branch, never are. Kept in release_version.is_latest, and refreshed after every publish, edit and delete
 (and by manage.py setup), so it can't be left on an older version that was uploaded later.
 """
 import re
+
+from integrations import scope
 
 from ..models import ReleaseVersion, Status
 
@@ -19,13 +21,13 @@ def refresh_latest(product=None) -> ReleaseVersion | None:
     product, do so for every product. Returns the product's latest (None without a product)."""
     if product is None:
         for product_id in ReleaseVersion.objects.values_list("product_id", flat=True).distinct():
-            _refresh(ReleaseVersion.objects.filter(product_id=product_id))
+            _refresh(ReleaseVersion.objects.filter(product_id=product_id), scope.hidden_versions(product_id))
         return None
-    return _refresh(ReleaseVersion.objects.filter(product=product))
+    return _refresh(ReleaseVersion.objects.filter(product=product), scope.hidden_versions(product.pk))
 
 
-def _refresh(versions) -> ReleaseVersion | None:
-    released = versions.exclude(status=Status.UPCOMING).only("id", "version", "release_date")
+def _refresh(versions, hidden) -> ReleaseVersion | None:
+    released = versions.exclude(status=Status.UPCOMING).exclude(version__in=hidden).only("id", "version", "release_date")
     latest = max(released, key=lambda r: (version_key(r.version), r.release_date), default=None)
     others = versions.filter(latest=True)
     if latest:

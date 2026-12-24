@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { ApiState } from './IntegrationUI';
 import { useApi } from '../lib/integrationData';
-import { addJiraRules, getJiraRules, removeAllJiraIssues, removeJiraRule } from '../services/productService';
+import { addJiraRules, getJiraRules, importJiraIssues, removeAllJiraIssues, removeJiraRule } from '../services/productService';
 
 const ISSUE_IN_TEXT = /\b[A-Z][A-Z0-9_]{0,49}-[1-9][0-9]{0,9}\b/g;
 const SHOWN_ISSUES = 40;
@@ -61,15 +61,18 @@ function ClientJiraRules({ product }) {
   const [notice, setNotice] = useState(null);
   const [pasted, setPasted] = useState('');
   const [showAll, setShowAll] = useState(false);
+  const [notAdded, setNotAdded] = useState([]); // rows of the last imported file
 
   const run = async (call) => {
     setBusy(true);
     setError(null);
     setNotice(null);
+    setNotAdded([]);
     try {
       const result = await call();
       rules.reload();
       if (result?.added !== undefined) {
+        setNotAdded(result.notAdded ?? []);
         setNotice(`Added ${result.added}${result.skipped ? `, ${result.skipped} already there` : ''}.`);
       }
       return true;
@@ -83,19 +86,13 @@ function ClientJiraRules({ product }) {
   const add = (kind, values, text) => run(() => addJiraRules(product.id, kind, values, text));
   const remove = (entry) => run(() => removeJiraRule(product.id, entry.id));
 
-  const importFile = async (event) => {
-    const file = event.target.files?.[0];
-    event.target.value = '';
-    if (!file) return;
-    const text = await file.text();
-    if (!text.toUpperCase().match(ISSUE_IN_TEXT)) {
-      setError(`No Jira issue keys (like ICRM-123) were found in ${file.name}.`);
-      return;
-    }
-    add('issue', [], text);
-  };
   const addPasted = async () => {
     if (await add('issue', [], pasted)) setPasted('');
+  };
+  const importFile = (event) => {
+    const file = event.target.files[0];
+    event.target.value = '';
+    if (file) run(() => importJiraIssues(product.id, file));
   };
   const pastedCount = new Set(pasted.toUpperCase().match(ISSUE_IN_TEXT) ?? []).size;
 
@@ -136,12 +133,16 @@ function ClientJiraRules({ product }) {
               <Chips entries={data.sources} busy={busy} onRemove={remove} emptyText="None" />
               <AddLine
                 label={`Issues whose ${data.sourceField} is`}
-                placeholder="e.g. TT-Citi"
+                placeholder="Exactly as in Jira, e.g. TT- Citi"
                 busy={busy}
                 onAdd={(values) => add('source', values)}
               />
 
               <h5 className="client-rules-head">Single issues ({data.issues.length})</h5>
+              <p className="cell-sub">
+                For tickets in another client&apos;s project: a ticket added here is {product.name}&apos;s and leaves the
+                other clients. If both need it, add it to both.
+              </p>
               <Chips entries={issues} busy={busy} onRemove={remove} emptyText="None" />
               {data.issues.length > SHOWN_ISSUES && (
                 <button type="button" className="button button-ghost" onClick={() => setShowAll(!showAll)}>
@@ -158,14 +159,23 @@ function ClientJiraRules({ product }) {
                   placeholder="ICRM-101, ICRM-102, CT-55 …"
                 />
               </label>
+              {data.elsewhere.length > 0 && (
+                <p className="cell-sub">
+                  <strong>Not {product.name}&apos;s</strong>, added to another client:{' '}
+                  {data.elsewhere.map((entry) => `${entry.value} (${entry.client})`).join(', ')}
+                </p>
+              )}
               <div className="client-rules-actions">
                 <button type="button" className="button button-secondary" disabled={busy || !pastedCount} onClick={addPasted}>
                   Add {pastedCount || ''} issue{pastedCount === 1 ? '' : 's'}
                 </button>
-                <label className={busy ? 'button button-secondary disabled' : 'button button-secondary'}>
-                  Import CSV / text file
-                  <input type="file" accept=".csv,.txt,text/csv,text/plain" hidden disabled={busy} onChange={importFile} />
+                <label className={`button button-secondary${busy ? ' is-disabled' : ''}`}>
+                  {busy ? 'Working…' : 'Import from Excel'}
+                  <input type="file" accept=".xlsx,.csv" onChange={importFile} disabled={busy} hidden />
                 </label>
+                <a href="/samples/jira-ids-sample.xlsx" download>
+                  Download sample Excel
+                </a>
                 {data.issues.length > 0 && (
                   <button
                     type="button"
@@ -180,6 +190,35 @@ function ClientJiraRules({ product }) {
                   </button>
                 )}
               </div>
+              <p className="cell-sub">
+                The file has one column, <strong>Jira ID</strong>, with one ID per row. Each is checked in Jira; only the
+                ones found are added.
+              </p>
+              {notAdded.length > 0 && (
+                <div className="not-added" role="status">
+                  <h5 className="client-rules-head">Not added ({notAdded.length})</h5>
+                  <div className="review-table-wrap">
+                    <table className="data-table">
+                      <thead>
+                        <tr>
+                          <th scope="col">Row</th>
+                          <th scope="col">Jira ID</th>
+                          <th scope="col">Why</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {notAdded.map((entry) => (
+                          <tr key={entry.row}>
+                            <td>{entry.row}</td>
+                            <td className="mono">{entry.value}</td>
+                            <td>{entry.reason}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
             </>
           );
         }}

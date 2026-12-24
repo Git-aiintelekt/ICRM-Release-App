@@ -8,8 +8,8 @@ from rest_framework.test import APIRequestFactory, force_authenticate
 
 from integrations.tests.fakes import FakeUser
 
-from . import api, tokens
-from .models import AppUser
+from . import api, areas, tokens
+from .models import AdminAreas, AppUser
 
 # Through accounts.api: importing config.api first would load it before DRF's views (a circular import).
 LoginThrottle, RegisterThrottle = api.LoginThrottle, api.RegisterThrottle
@@ -262,8 +262,15 @@ class HiddenMenuTests(SimpleTestCase):
         user = mock.Mock(id=3, username="a@b.test", email="a@b.test", display_name=None, must_change_password=False)
         user.active_groups.return_value = set()
         with mock.patch("integrations.scope.hidden_menus", return_value=["/jira", "/audit"]), \
+                mock.patch("releases.access.for_user", return_value={1: ["CT"], 2: []}), \
                 mock.patch("releases.services.ai_assistant.is_configured", return_value=True):
             self.assertEqual(user_json(user)["hiddenMenus"], ["/jira", "/audit"])
+
+    def test_repository_pages_are_hidden_when_every_product_is_limited_to_jira_projects(self):
+        from accounts.api import _limited_menus
+        for allowed, hidden in ((None, []), ({}, []), ({1: ["CT"], 2: []}, []), ({1: ["CT"]}, ["/bitbucket", "/commits"])):
+            with self.subTest(allowed=allowed), mock.patch("releases.access.for_user", return_value=allowed):
+                self.assertEqual(_limited_menus(mock.Mock()), hidden)
 
 
 class RoleTests(SimpleTestCase):
@@ -294,18 +301,93 @@ class RoleTests(SimpleTestCase):
                 self.assertEqual((user.role, user.is_admin, user.is_super_admin, user.can_view_jira),
                                  (role, admin, superadmin, jira))
 
-    def test_admin_is_kept_out_of_super_admin_endpoints(self):
+    def test_the_menus_and_tabs_chosen_for_an_admin_decide_what_opens(self):
         from audit import api as audit_api
+        from config import server_settings
+        from integrations import api as integrations_api
+        from releases import api as releases_api
+        mock.patch("jira.api.record").start()
+        self.addCleanup(mock.patch.stopall)
+        endpoints = [
+            ("audit", audit_api.audit_log, "get", {}), ("server", server_settings.server_settings, "get", {}),
+            ("users", api.list_users, "get", {}), ("users", api.update_user_products, "put", {"user_id": 1}),
+            ("products", releases_api.add_product, "post", {}), ("products", integrations_api.client_rule_list, "post", {"product_id": 1}),
+            ("logos", releases_api.email_logos, "post", {}), ("import", releases_api.publish, "post", {}),
+            ("import", integrations_api.release_draft, "post", {}), ("integrations", integrations_api.scope_add, "post", {}),
+            ("dashboard", integrations_api.dashboard, "get", {}), ("jira", integrations_api.jira_issues, "get", {}),
+            ("repositories", integrations_api.bitbucket_repositories, "get", {}),
+            ("commits", integrations_api.bitbucket_commits, "get", {"slug": "x"}),
+        ]
+        admin = self.user(["RELEASE_ADMIN"])
+        for area, view, method, kwargs in endpoints:
+            others = tuple(a for a in areas.AREAS if a != area)
+            with self.subTest(area=area, view=view.__name__), mock.patch.object(AppUser, "admin_areas", others):
+                self.assertEqual(self.status(view, admin, method, **kwargs), 403)
+            request = mock.Mock(user=admin)
+            with self.subTest(allowed=area, view=view.__name__), mock.patch.object(AppUser, "admin_areas", (area,)):
+                self.assertTrue(all(p().has_permission(request, None) for p in view.cls.permission_classes))
+
+    def test_the_usual_areas_and_chosen_ones(self):
+        with mock.patch.object(AdminAreas.objects, "filter") as rows:
+            rows.return_value.first.return_value = None
+            self.assertEqual(AppUser(id=3).admin_areas, areas.DEFAULT)
+            self.assertFalse({"users", "products", "integrations"} & set(areas.DEFAULT))
+            rows.return_value.first.return_value = AdminAreas(areas="logos,products,gone")
+            self.assertEqual(AppUser(id=3).admin_areas, ("products", "logos"))
+            rows.return_value.first.return_value = AdminAreas(areas="")
+            self.assertEqual(AppUser(id=3).admin_areas, ())
+
+    def put_areas(self, by, target_role, chosen):
+        request = self.factory.put("/api/x", {"areas": chosen}, format="json")
+        force_authenticate(request, user=by)
+        target = mock.Mock(id=9, role=target_role, username="other")
+        with mock.patch.object(api.AppUser.objects, "filter") as found, mock.patch("accounts.api.transaction"), \
+                mock.patch.object(AdminAreas.objects, "update_or_create") as save, mock.patch("accounts.api.record") as record, \
+                mock.patch("accounts.api.admin_user_json", return_value={}), mock.patch("accounts.api._jira_view_stats"):
+            found.return_value.first.return_value = target
+            return api.update_admin_areas(request, user_id=9).status_code, save, record
+
+    def test_only_a_super_admin_chooses_them_and_only_for_admins(self):
+        boss = FakeUser(admin=True)
+        status, save, record = self.put_areas(boss, "admin", ["products", "dashboard"])
+        self.assertEqual(status, 200)
+        save.assert_called_once_with(user_id=9, defaults={"areas": "dashboard,products"})
+        self.assertIn("dashboard, products", record.call_args.kwargs["details"])
+        self.assertEqual(self.put_areas(boss, "admin", [])[0], 200)
+        for by, role, chosen, expected in ((boss, "user", ["jira"], 400), (boss, "superadmin", ["jira"], 400), (boss, "admin", ["nope"], 400)):
+            status, save, _ = self.put_areas(by, role, chosen)
+            self.assertEqual(status, expected)
+            save.assert_not_called()
+        helper = FakeUser(admin=True, superadmin=False)
+        helper.admin_areas = areas.AREAS  # even with every tab, an admin can't give themselves or others more
+        self.assertEqual(self.put_areas(helper, "admin", ["users"])[0], 403)
+
+    def test_an_admin_with_the_users_tab_cannot_touch_or_make_admins(self):
+        helper = FakeUser(admin=True, superadmin=False)
+        helper.admin_areas = ("users",)
+        for target_admin, body in ((True, {"isEnabled": False}), (True, {"role": "user"}), (False, {"role": "admin"}), (False, {"role": "superadmin"})):
+            target = mock.Mock(id=9, is_admin=target_admin, is_super_admin=False)
+            request = self.factory.patch("/api/x", body, format="json")
+            force_authenticate(request, user=helper)
+            with self.subTest(target_admin=target_admin, body=body), mock.patch.object(api.AppUser.objects, "filter") as found:
+                found.return_value.first.return_value = target
+                self.assertEqual(api.update_user(request, user_id=9).status_code, 403)
+                target.set_role.assert_not_called()
+                target.save.assert_not_called()
+
+    def test_admin_is_kept_out_of_super_admin_endpoints(self):
         from integrations import api as integrations_api
         from releases import api as releases_api
         from accounts import api as accounts_api
         admin = self.user(["RELEASE_ADMIN"])
+        mock.patch.object(AppUser, "admin_areas", areas.DEFAULT).start()
+        self.addCleanup(mock.patch.stopall)
         for view, method, kwargs in [
             (accounts_api.list_users, "get", {}), (accounts_api.update_user, "patch", {"user_id": 1}),
-            (audit_api.audit_log, "get", {}), (audit_api.audit_log_csv, "get", {}),
+            (releases_api.approve_item, "post", {"item_id": 1}), (releases_api.approve_release, "post", {"release_id": 1}),
             (integrations_api.credentials_settings, "get", {}), (integrations_api.credentials_settings, "put", {}),
             (integrations_api.credential_reveal, "post", {}),
-            (integrations_api.scope_add, "post", {}), (integrations_api.scope_remove, "delete", {"scope_id": 1}),
+            (integrations_api.scope_add, "post", {}),  # but the menu switches: integrations.tests.test_api
             (integrations_api.product_repository_add, "post", {"product_id": 1}),
             (integrations_api.product_repository_remove, "delete", {"product_id": 1, "slug": "x"}),
             (integrations_api.client_rule_list, "post", {"product_id": 1}),

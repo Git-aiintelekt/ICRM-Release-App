@@ -5,16 +5,16 @@ import { useApi } from '../lib/integrationData';
 import { NAV_ITEMS } from '../lib/navigation';
 import { addScope, getIntegrationStatus, removeScope } from '../services/integrationsService';
 
-const WHO = { canViewJira: 'Admins and Jira viewers', isAdmin: 'Admins', isSuperAdmin: 'Super admins' };
+const WHO = { canViewJira: 'Admins and Jira viewers', isAdmin: 'Admins' };
 // Not a page: the robot assistant on every page (the server's integrations.models.ROBOT_MENU).
 const ROBOT = { to: 'robot', label: 'Robot assistant', note: 'In the bottom left corner of every page', show: () => true, canHide: true };
 const ROWS = [...NAV_ITEMS, ROBOT];
 
 // Who sees a page while it's on (the same rule the top menu uses).
 function audience(item) {
-  if (item.show({ isAdmin: false, canViewJira: false })) return 'Everyone';
+  if (item.show({})) return 'Everyone';
   if (item.show({ canViewJira: true })) return WHO.canViewJira;
-  return item.show({ canViewJira: true, isAdmin: true }) ? WHO.isAdmin : WHO.isSuperAdmin;
+  return WHO.isAdmin;
 }
 
 // Settings → Menu: turn left-menu pages off (or back on) for everyone. Stored on the server (MENU_HIDDEN scope rows,

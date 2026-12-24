@@ -9,7 +9,7 @@ from rest_framework import serializers
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.response import Response
 
-from config.api import IsSuperAdmin, bad_request
+from config.api import CanOpen, bad_request
 
 from .models import ACTIONS, EXTRA_ACTIONS, JIRA_VIEW_ACTIONS, AuditLog
 
@@ -71,7 +71,7 @@ def _filtered(request):
 
 
 @api_view(["GET"])
-@permission_classes([IsSuperAdmin])
+@permission_classes([CanOpen("audit")])
 def audit_log(request):
     rows, q = _filtered(request)
     page = rows[q["offset"]:q["offset"] + q["limit"]]
@@ -85,7 +85,7 @@ def _csv_cell(value) -> str:
 
 
 @api_view(["GET"])
-@permission_classes([IsSuperAdmin])
+@permission_classes([CanOpen("audit")])
 def audit_log_csv(request):
     rows, _ = _filtered(request)
     response = HttpResponse(content_type="text/csv; charset=utf-8")

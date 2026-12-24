@@ -140,6 +140,8 @@ class JiraIssueListTests(IntegrationTestCase):
         mock.patch("integrations.jira_client.JiraClient.issue_statuses", return_value={}).start()
         self.call(api.jira_issues, VIEWER, path="/x?release=10.9.0")
         self.assertIn("key is EMPTY", self.http.bodies("search/jql")[-1]["jql"])
+        self.hidden_versions = {"10.9.0"}  # its release branch was removed
+        self.assertEqual(self.call(api.jira_issues, VIEWER, path="/x?release=10.9.0").status_code, 400)
         found.exists.return_value = False
         self.assertEqual(self.call(api.jira_issues, VIEWER, path="/x?release=9.9").status_code, 400)
 

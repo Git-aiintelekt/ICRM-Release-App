@@ -4127,11 +4127,6 @@ a.stat-card:hover {
   margin-top: 8px;
 }
 
-.client-rules-actions .disabled {
-  opacity: 0.5;
-  pointer-events: none;
-}
-
 /* ---------- Import / Export: draft from a branch picked by hand ---------- */
 
 .branch-picker {
@@ -5765,6 +5760,168 @@ a.stat-card:hover {
   margin: 6px 0 0;
 }
 
+.dash-summary {
+  margin: 14px 0 0;
+  padding: 4px 18px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  list-style: none;
+}
+
+.dash-summary li {
+  display: grid;
+  grid-template-columns: 150px minmax(0, 1fr) minmax(120px, 30%) 48px;
+  align-items: center;
+  gap: 4px 16px;
+  padding: 11px 0;
+  font-size: 14px;
+}
+
+.dash-summary li + li {
+  border-top: 1px solid var(--border);
+}
+
+.dash-summary .dash-bar-track {
+  grid-column: auto;
+}
+
+.dash-summary-label,
+.dash-summary-percent {
+  color: var(--text-h);
+}
+
+.dash-summary-percent {
+  font-weight: 700;
+  text-align: right;
+}
+
+@media (max-width: 760px) {
+  .dash-summary li {
+    grid-template-columns: minmax(0, 1fr) 48px;
+  }
+
+  .dash-summary-label,
+  .dash-summary-text {
+    grid-column: 1 / -1;
+  }
+}
+
+.dashboard-page .dash-summary {
+  margin-top: 8px;
+}
+
+.dashboard-page .dash-summary li {
+  padding-block: 7px;
+}
+
+/* The opened heading: the tiles on one line each, so the description sits right under the name. */
+.dashboard-page .page-intro.open {
+  margin-bottom: 6px;
+  padding-bottom: 6px;
+}
+
+.dashboard-page .page-intro-text .page-lede {
+  font-size: 14px;
+  line-height: 1.4;
+}
+
+.dashboard-page .page-intro .hero-stats {
+  gap: 8px;
+}
+
+.dashboard-page .page-intro .hero-stat {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 5px 12px 3px;
+  border-radius: 8px;
+}
+
+.dashboard-page .page-intro .hero-stat dt {
+  font-size: 11px;
+}
+
+.dashboard-page .page-intro .hero-stat dd {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.4;
+}
+
+.dashboard-page .page-intro .hero-stat-sub {
+  display: inline;
+  margin: 0 0 0 5px;
+}
+
+/* One release and a tall window: the dashboard takes the whole screen, with more room in its boxes. With the table of
+   several releases it stays compact, so everything fits without scrolling. */
+@media (min-width: 1000px) and (min-height: 700px) {
+  .site-main:has(> .dashboard-page .dash-summary):not(:has(.data-table)) {
+    display: flex;
+    flex-direction: column;
+    min-height: calc(100vh - 28px); /* the footer's line stays in view */
+  }
+
+  .dashboard-page:has(.dash-summary):not(:has(.data-table)) {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    width: 100%;
+  }
+
+  .dashboard-page:not(:has(.data-table)) .dashboard-section:has(.dash-summary) {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+  }
+
+  .dashboard-page:not(:has(.data-table)) .dash-panels {
+    flex: 3;
+    gap: 12px;
+    margin-top: 12px;
+  }
+
+  .dashboard-page:not(:has(.data-table)) .stat-card {
+    padding-block: 12px;
+  }
+
+  .dashboard-page:not(:has(.data-table)) .dash-panel {
+    padding: 14px 18px;
+  }
+
+  .dashboard-page:not(:has(.data-table)) .dash-bars {
+    gap: 18px;
+  }
+
+  .dashboard-page:not(:has(.data-table)) .dash-bar-track {
+    height: 8px;
+  }
+
+  .dashboard-page:not(:has(.data-table)) .dash-panel h3 {
+    margin-bottom: 12px;
+  }
+
+  .dashboard-page:not(:has(.data-table)) .dash-open-summary {
+    white-space: normal;
+  }
+
+  .dashboard-page:not(:has(.data-table)) .dash-open li {
+    padding-block: 8px;
+  }
+
+  .dashboard-page:not(:has(.data-table)) .dash-summary {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    margin-top: 12px;
+  }
+
+  .dashboard-page:not(:has(.data-table)) .dash-summary li {
+    flex: 1;
+    padding-block: 15px;
+  }
+}
+
 .dashboard-page .data-table th,
 .dashboard-page .data-table td {
   padding-block: 3px;
@@ -6426,10 +6583,12 @@ body:has(.side-menu) {
   max-width: 100%;
 }
 
+/* Above the + buttons beside Product and Client, which come later in the menu. */
 .side-menu .top-menu-panel {
   top: calc(100% + 6px);
   right: auto;
   left: 0;
+  z-index: 50;
 }
 
 .side-menu .top-menu-link {
@@ -7335,4 +7494,431 @@ body:has(.side-menu.collapsed) .robot {
   padding-block: 2px 4px;
   margin-block: -2px -4px;
   line-height: 1.35;
+}
+
+/* ---------- Settings → Users & access: the products and clients a user sees ---------- */
+.user-access {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 10px 4px;
+}
+
+.user-access-intro {
+  margin: 0;
+}
+
+.user-access-table {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.user-access-row {
+  display: grid;
+  grid-template-columns: minmax(0, 6fr) minmax(0, 7fr) minmax(0, 4fr);
+  align-items: center;
+  gap: 6px 16px;
+  min-height: 48px;
+  padding: 7px 16px;
+  border-top: 1px solid var(--border);
+}
+
+.user-access-head {
+  border-top: 0;
+  background: var(--accent-bg);
+  color: var(--text-h);
+  font-weight: 600;
+}
+
+.user-access-product {
+  min-height: 0;
+  color: var(--text-h);
+  font-weight: 700;
+}
+
+/* Only the name moves in: the Jira projects line up with the products' ones. */
+.user-access-client .user-access-check {
+  padding-left: 28px;
+}
+
+.user-access-check {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+}
+
+.user-access-check input {
+  flex-shrink: 0;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+}
+
+.user-access-check span {
+  line-height: 1.3;
+}
+
+.user-access-check small {
+  display: block;
+  color: var(--text-muted);
+  font-size: 12.5px;
+}
+
+.user-access-projects {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.user-access-sees {
+  color: var(--text-h);
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.user-access-none {
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+@media (max-width: 640px) {
+  .user-access-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.admin-areas {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 16px;
+}
+
+.admin-areas-group {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 14px 16px;
+  margin: 0;
+  padding: 10px 16px 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.admin-areas-group legend {
+  padding: 0 6px;
+  color: var(--text-h);
+  font-weight: 700;
+}
+
+.user-access-actions {
+  display: flex;
+  gap: 8px;
+}
+
+/* ---------- The public page's header: whose release notes, and the latest version ---------- */
+.public-header-info {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding-left: 16px;
+  border-left: 1px solid var(--border);
+}
+
+.public-header-name {
+  overflow: hidden;
+  color: var(--text-h);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.public-header-latest {
+  flex-shrink: 0;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--accent-bg);
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.public-header-latest:hover {
+  text-decoration: underline;
+}
+
+/* Settings → Server settings. */
+.server-settings td {
+  overflow-wrap: anywhere;
+  vertical-align: top;
+}
+
+.server-settings td:first-child {
+  width: 30%;
+}
+
+.server-settings td:nth-child(2) {
+  width: 30%;
+}
+
+.server-settings td .cell-sub {
+  display: block;
+}
+
+.server-settings .server-settings-group {
+  background: var(--accent-bg);
+  color: var(--text-h);
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+/* Email / download → Preview email. */
+.email-preview {
+  width: min(760px, 100%);
+}
+
+.email-preview .modal-foot {
+  gap: 10px;
+}
+
+.email-preview-head {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 6px 16px;
+  margin: 0;
+}
+
+.email-preview-head dt {
+  color: var(--text-muted);
+}
+
+.email-preview-head dd {
+  margin: 0;
+  color: var(--text-h);
+  overflow-wrap: anywhere;
+}
+
+.email-preview-file {
+  display: block;
+}
+
+.email-preview-file .cell-sub {
+  display: inline;
+}
+
+.email-preview-body {
+  margin: 0;
+  padding: 14px 0;
+  border-block: 1px solid var(--border);
+  color: var(--text-h);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.email-preview h4,
+.email-preview h5 {
+  margin: 0;
+  color: var(--text-h);
+}
+
+.email-preview h5 {
+  margin-top: 14px;
+  font-size: 15px;
+}
+
+.email-preview-doc {
+  padding: 16px 20px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+
+.email-preview-doc p {
+  margin: 4px 0;
+}
+
+.email-preview-doc ul {
+  margin: 4px 0;
+  padding-left: 20px;
+}
+
+.email-preview-doc .email-preview-doc-title {
+  margin-top: 0;
+  color: var(--text-h);
+  font-size: 19px;
+  font-weight: 700;
+}
+
+.email-preview-item .cell-sub {
+  display: inline;
+}
+
+.email-preview-text {
+  white-space: pre-wrap;
+}
+
+.email-preview-error {
+  margin: 0;
+  padding: 8px 18px;
+}
+
+/* Edit release: what the CSV file looks like; under the buttons. */
+.csv-format {
+  flex-basis: 100%;
+  order: 1;
+  font-size: 13.5px;
+}
+
+.csv-format summary {
+  cursor: pointer;
+}
+
+.csv-format p {
+  margin: 6px 0 0;
+}
+
+.email-preview-logo {
+  margin-bottom: 16px;
+  white-space: normal;
+}
+
+/* Email logos: Settings → Email logos, the same list in a popup, and the choices on Email / download. */
+.logo-popup {
+  width: min(720px, 100%);
+}
+
+.logo-library {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.logo-add {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.logo-add .input {
+  width: 220px;
+}
+
+.logo-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.logo-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #fff;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-h);
+}
+
+.logo-choice {
+  position: relative;
+  cursor: pointer;
+}
+
+.logo-choice input {
+  position: absolute;
+  opacity: 0;
+}
+
+.logo-tile.is-chosen {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.logo-choice:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: -4px;
+}
+
+.logo-image {
+  max-width: 100%;
+  height: 40px;
+  object-fit: contain;
+}
+
+.logo-add .logo-image {
+  max-width: 180px;
+}
+
+.logo-name {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.logo-position {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.logo-use {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.logo-use:hover {
+  color: var(--accent);
+}
+
+.logo-picked {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 320px;
+  padding: 5px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #fff;
+}
+
+.logo-picked .logo-image {
+  height: 30px;
+  max-width: 110px;
+}
+
+.logo-position .logo-choice {
+  padding: 5px 14px;
+}
+
+/* Client Jira rules: the rows of an imported file that weren't added. */
+.not-added .review-table-wrap {
+  max-height: 320px;
+  overflow: auto;
 }

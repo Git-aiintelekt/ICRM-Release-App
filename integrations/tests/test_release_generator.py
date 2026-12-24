@@ -74,6 +74,12 @@ class VersionsTests(IntegrationTestCase):
             "repository": "icrm-b2b-master", "branch": "release/icrm_release_10_9_0_18122025",
             "previousBranch": "icrm_release_10_8_5_08102025", "previousVersion": "10.8.5"}])
 
+    def test_a_version_hidden_with_its_branch_is_not_published(self):
+        self.assertFalse(g.versions(self.product)[0]["hidden"])
+        self.hidden_versions = {"10.9.0"}
+        found = g.versions(self.product)[0]
+        self.assertEqual((found["published"], found["hidden"]), (False, True))
+
     def test_draft_lists_jira_issues_from_the_version_commits(self):
         commits = mock.patch("integrations.release_generator._commits", return_value=(
             ["CS-2 fix export", "Merged in feature/CS-1 (pull request #4)", "no key here", "CS-2 again", "CS-9 gone"],
@@ -121,6 +127,7 @@ class PublishedBranchTests(IntegrationTestCase):
     def test_link_adds_only_this_versions_release_branches(self):
         objects = mock.patch("integrations.release_generator.IntegrationScope.objects").start()
         objects.get_or_create.return_value = (mock.Mock(), True)
+        show = mock.patch("integrations.release_generator.show_versions_of").start()
         added = g.link_branches(self.product, "10.9.0", [
             {"repository": "icrm-b2b-master", "branch": "release/icrm_release_10_9_0_18122025"},
             {"repository": "icrm-b2b-master", "branch": "release/icrm_release_10_8_5_08102025"},  # another version
@@ -129,6 +136,40 @@ class PublishedBranchTests(IntegrationTestCase):
         ], ADMIN)
         self.assertEqual(added, ["icrm-b2b-master:release/icrm_release_10_9_0_18122025"])
         objects.get_or_create.assert_called_once()
+        show.assert_called_once_with("icrm-b2b-master", "release/icrm_release_10_9_0_18122025")
+
+    def test_removing_a_version_finds_its_branches_in_the_products_other_repositories(self):
+        def row(pk, repository, value):
+            return mock.Mock(pk=pk, repository=repository, value=value)
+        v = "release/icrm_release_10_8_5_08102025"
+        rows = [row(1, "repo-a", v), row(2, "repo-b", v), row(3, "repo-b", "release/icrm_release_10_9_0_18122025"),
+                row(4, "repo-b", "feature/x")]
+        mock.patch("integrations.release_generator.IntegrationScope.objects.filter", return_value=rows).start()
+        mock.patch("integrations.release_generator.release_repositories", return_value=["repo-a", "repo-b"]).start()
+        self.assertEqual([r.pk for r in g.same_version_rows(self.product, rows[0])], [2])
+        self.assertEqual(g.same_version_rows(self.product, rows[3]), [])
+        self.assertEqual(g.same_version_rows(self.product, row(9, "other-repo", v)), [])
+
+    def test_a_version_is_hidden_when_its_last_branch_is_removed_and_shown_when_it_is_back(self):
+        name = "release/icrm_release_10_9_0_18122025"
+        release = mock.MagicMock(product=self.product, product_id=1, version="10.9.0")
+        release.__str__.return_value = "iCRM 10.9.0"
+        mock.patch("integrations.release_generator.ReleaseVersion.objects.filter").start() \
+            .return_value.select_related.return_value = [release]
+        mock.patch("integrations.release_generator.release_repositories", return_value=["repo-a", "repo-b"]).start()
+        latest = mock.patch("integrations.release_generator.refresh_latest").start()
+        hide = mock.patch("integrations.release_generator.scope.hide_version").start()
+        mock.patch("integrations.release_generator.scope.show_version", return_value=True).start()
+        self.scope["branches"] = {"repo-b": [name]}  # removed from repo-a, still linked in repo-b
+        self.assertEqual(g.hide_versions_of("repo-a", name, ADMIN), [])
+        hide.assert_not_called()
+        self.scope["branches"] = {"repo-b": ["release/icrm_release_10_8_5_08102025"], "other-repo": [name]}
+        self.assertEqual(g.hide_versions_of("repo-b", name, ADMIN), ["iCRM 10.9.0"])
+        hide.assert_called_once_with(1, "10.9.0", f"repo-b:{name}", ADMIN)
+        self.assertEqual(g.show_versions_of("repo-a", name), ["iCRM 10.9.0"])
+        self.assertEqual(latest.call_count, 2)
+        self.assertEqual(g.hide_versions_of("other-repo", name, ADMIN), [])  # not this product's repository
+        self.assertEqual(g.hide_versions_of("repo-b", "dev_release_18072023", ADMIN), [])  # not a release branch
 
     def _published_10_9_0(self):
         self.scope["branches"] = {"icrm-b2b-master": ["release/icrm_release_10_9_0_18122025", "feature/x"]}

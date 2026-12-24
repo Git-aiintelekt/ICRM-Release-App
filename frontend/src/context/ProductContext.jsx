@@ -76,10 +76,18 @@ function SignedInProducts({ children }) {
 
   const value = useMemo(() => {
     const all = products ?? [];
-    const topProducts = all.filter((p) => p.parentId == null);
+    const own = all.filter((p) => p.parentId == null);
+    // A person may have only clients assigned, without their product: it is still named in the picker (onlyClients),
+    // but its shared notes, every client's changes, can't be picked.
+    const missing = new Map(
+      all
+        .filter((p) => p.parentId != null && !own.some((t) => t.id === p.parentId))
+        .map((p) => [p.parentId, { id: p.parentId, name: p.parentName, parentId: null, onlyClients: true }])
+    );
+    const topProducts = [...own, ...missing.values()];
     // The product or client picked; none (or one removed meanwhile): the first product.
-    const product = all.find((p) => p.id === productId) ?? topProducts[0] ?? null;
-    const top = product?.parentId != null ? (all.find((p) => p.id === product.parentId) ?? product) : product;
+    const product = all.find((p) => p.id === productId) ?? own[0] ?? all[0] ?? null;
+    const top = product?.parentId != null ? (topProducts.find((p) => p.id === product.parentId) ?? product) : product;
     return {
       products: all,
       // product: what every page shows (a product, or one of its clients); top: its product; clients: top's clients.

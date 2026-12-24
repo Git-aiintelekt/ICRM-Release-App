@@ -3,6 +3,7 @@ import { useAuth } from '../context/AuthContext';
 import { SAMPLE_DOC_URL } from '../lib/releaseFormat';
 import { getReleases } from '../services/releaseService';
 import UploadPage, { SHOW_FILE_UPLOAD } from './UploadPage';
+import { canOpen } from '../lib/areas';
 
 function download(fileName, type, text) {
   const url = URL.createObjectURL(new Blob([text], { type }));
@@ -85,7 +86,7 @@ function ImportExportPage() {
   return (
     <>
       <UploadPage />
-      {user?.isAdmin && <ExportPanel />}
+      {canOpen(user, 'import') && <ExportPanel />}
     </>
   );
 }

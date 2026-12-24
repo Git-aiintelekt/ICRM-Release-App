@@ -47,7 +47,7 @@ for the product you pick, and gives each product and client its own public relea
 | **Change** | One item in a version: a category (New feature, Improvement, Bug fix, Security), a title, a description, an optional Jira ID and screenshots or videos. |
 | **Latest** | The released version with the highest number, per product or client (10.10.0 > 10.9.0), set automatically after every publish, edit and delete (`releases/services/latest.py`). |
 | **Release branch** | A Bitbucket or GitHub branch named `release/icrm_release_<version>_<date>`, e.g. `release/icrm_release_10_9_0_18122025` is 10.9.0, started 18 Dec 2025. Used to draft release notes and count a release's Jira tickets. |
-| **Roles** | `FULLADMIN` (super admin): everything. `RELEASE_ADMIN` (admin): the release notes, but no settings, users, products or audit log. `JIRA_VIEWER`: release notes plus the Jira and Bitbucket pages. Everyone else who signs in: release notes only. |
+| **Roles** | `FULLADMIN` (super admin): everything. `RELEASE_ADMIN` (admin): the release notes, and the menus and Settings tabs a super admin chose for them; no approving. `JIRA_VIEWER`: release notes plus the Jira and Bitbucket pages. Everyone else who signs in: release notes only. |
 
 ---
 
@@ -199,7 +199,8 @@ also signs you in to Admin. Admin has release versions (with their product), cha
   project is found under its old key and counted once. If Bitbucket can't be read, the counts fall back to the Jira IDs
   saved when the release was published, and the page says so. All 0 until a release branch is published.
   For a **client with Jira rules** (e.g. Citi with project CT) only its own issues from the shared branch are counted,
-  as its release notes were drafted, and the page says so.
+  as its release notes were drafted, and the page says so. The last two lines sum up the picked release: its finished
+  tickets and fixed bugs, in percent (rounded down).
 - **Speed:** reading the branches takes several seconds, so the server keeps the last counts and returns them at once;
   once older than `INTEGRATION_CACHE_SECONDS` it reads new ones in the
   background for the next visit. Only the first visit after the server starts (or after a cache clear) waits.
@@ -222,7 +223,7 @@ also signs you in to Admin. Admin has release versions (with their product), cha
   second click closes it. Closed at first; the browser remembers it per page. A filter that is still on while it is
   closed is said beside the name, with **Show all**.
 - **Versions** and **At a glance** buttons open and close the two side panels. Both start closed, so the notes use the
-  full width; the browser remembers each. The public page starts with both open, and keeps its title and tiles.
+  full width; the browser remembers each. The public page starts with the top section and both panels open.
 - **Admins**: **Create release notes** (opens Import / Export) and, while the public page is on, **Copy public link**
   (the selected product's or client's own link).
 - **Versions list** (left panel, with the changes by Jira project), **search** (changes, or Jira ID for signed-in users), **category chips** with counts
@@ -241,10 +242,10 @@ also signs you in to Admin. Admin has release versions (with their product), cha
   changed the Jira ID of: those are remembered (`integration_scope` rows of kind `REMOVED_ISSUE`) and never added
   back. Each sync is in the audit log as "Bitbucket sync". `RELEASE_BRANCH_SYNC=false` turns it off. Code:
   `integrations/release_sync.py`.
-- **Draft and approve** (admins): every change starts as a **draft**: drafted from a branch, added by hand or by CSV, or
-  added by the branch sync. **Approve** next to a change, or **Approve all** for the version, puts it in the Word
-  document and the email; **Move to draft** takes it out. With nothing approved, download and email are refused. Drafts
-  still show on this page and on the public page; only admins see the Draft / Approved label. Editing keeps the approval.
+- **Draft and approve** (only super admins approve or move back to draft; admins add, edit and delete changes): every change starts as a **draft**: drafted from a branch, added by hand or by CSV, or
+  added by the branch sync. **Approve** next to a change, or **Approve all** for the version, puts it on the public page, in the
+  Word document and the email; **Move to draft** takes it out. With nothing approved, download and email are refused. Drafts
+  still show on this page to signed-in users; only admins see the Draft / Approved label. Editing keeps the approval.
   Column `release_item.approved`, added by `releases/0006`; approvals are audited as `RELEASE_EDIT`.
 - **Sensitive information** (`releases/services/sensitive.py`): a change whose title or description looks like it holds a
   password or key, a server's IP address, an email address, phone, card or social security number, or a customer's name or
@@ -258,7 +259,7 @@ also signs you in to Admin. Admin has release versions (with their product), cha
 - **Admins, per version**:
   - **Edit release**: change the date, status (released / coming soon, with an expected date), summary,
     highlights, known issues and upgrade notes; **Add change**; **Add changes from CSV**; **Edit** / **Delete** next
-    to any change; add, caption or remove screenshots and videos (per change, or **Add to gallery**); **Delete
+    to any change; add, caption or remove screenshots and videos (per change, or **Upload to gallery**); **Delete
     version**.
   - **Email / download** (opens in a new tab, `/email?release=<id>&product=<id>`): download the version's **approved** changes as a Word document (`.docx`, no links: Jira numbers
     are plain text and web addresses are taken out), or email it as an attachment (To, Cc, a
@@ -268,9 +269,13 @@ also signs you in to Admin. Admin has release versions (with their product), cha
     typed addresses aren't saved). **Saved messages** are shared by every product: the **+** beside Message opens them in a
     popup, a grid of 10 per page (search, sort by Name or Message, « ‹ › » pages; click a row or **Use** to fill the
     message, **+ New message**, **Save the typed one**, **Edit**, **Delete**). With AI on, **✦ Write with AI** drafts
-    the message. The email is the typed message and, added when it is sent, a line naming the attached document; the
-    changes are only in the document. **📎 Attach files** adds up to 5 files (15 MB together; pdf, Word, Excel, CSV,
-    PowerPoint, txt, images, zip) after the notes; they are sent, not stored, and their names are in the audit log. Tables
+    the message. The email is only the typed message. Nothing is attached by
+    itself: **📄 Attach release notes** adds the document (`notes: true` in the API), and the preview then shows its text. **Preview email** shows the email as the server will send it and the document's text
+    (`POST /api/admin/releases/{id}/email/preview`, sends nothing); **Send** is in that preview. **📎 Attach files** adds up to 5 files (15 MB together; pdf, Word, Excel, CSV,
+    PowerPoint, txt, images, zip); they are sent, not stored, and their names are in the audit log.
+    **Logo**: pick one for this email and its position (left, center, right), from the popup the **+** opens (no logo unless one is picked), which also adds and removes logos, as Settings → Email logos
+    does. The email is then also sent as HTML with the picture inside it (at most 240 × 80 pixels); without a logo it is
+    plain text. Tables `release_email_logo` (the files are with the screenshots, in `<UPLOAD_DIR>/release-images/`),
     `release_email_contact` and `release_email_template`; changes are audited as `PRODUCT_CHANGE`.
 
 ### Jira Tickets
@@ -289,7 +294,13 @@ or remove Jira projects on **Settings → Integrations**, which also shows wheth
   product; a repository the app doesn't know yet is checked in Bitbucket or GitHub first.
 - Each card says whether the repository is on **Bitbucket** or **GitHub**.
 - **Repository cards**: click one to see its branches (search, last commit, Jira keys, date, a link to its commits).
-- **Add / remove branches** (admins): limit the screens to chosen branches of that repository.
+- **Add / remove branches** (admins): limit the screens to chosen branches of that repository. **Removing a version's
+  `release/icrm_release_…` branch hides that version**: it leaves the Dashboard, Jira Tickets, Release Notes, the public
+  page, exports and the assistants, and Import / Export lists it as **not published**. A version with a branch in
+  several of the product's repositories leaves all of them at once (the page asks first and names them). It applies to every product or
+  client that has the repository. Nothing is deleted: adding the branch back shows the version with its notes again.
+  Publishing a hidden version anew replaces its kept notes (super admins only). Audited; stored as `integration_scope`
+  rows of kind `HIDDEN_VERSION`.
 
 ### Commits & Pull Requests
 
@@ -316,11 +327,13 @@ deletes, emails, access changes, integration and product changes. Filter, load m
 
 | Tab | What it does |
 |---|---|
-| **Users & access** | Every user: choose the role (super admin `FULLADMIN`, admin `RELEASE_ADMIN`, Jira viewer `JIRA_VIEWER` or user), enable or disable the account. Accounts are disabled, never deleted (uploads and the audit log refer to them). You can't remove your own admin role. |
-| **Audit log** | As the Audit Logs page. |
+| **Users & access** | Every user: choose the role (super admin `FULLADMIN`, admin `RELEASE_ADMIN`, Jira viewer `JIRA_VIEWER` or user), enable or disable the account, and choose the products, clients and Jira projects a user or Jira viewer sees, or the menus and Settings tabs an admin opens (**Can see → Configure**). Accounts are disabled, never deleted (uploads and the audit log refer to them). You can't remove your own admin role. |
+| **Audit log** | As the Audit Logs page. Admins too. |
 | **Products** | Add products; per product: its **Shared (all clients)** repositories, its clients (add, remove) and each client's repositories; each one's **public link** with **Copy** and **New link**. See [Products and clients](#products-and-clients). |
-| **Integrations** | **Refresh and test connections** (clears the cache), integration health, the **Jira and Bitbucket connection** (URL, emails, workspace, tokens and the Anthropic key; saved encrypted. A saved key shows as `••••••••` plus its last 4 characters, with **Edit**, **Remove** (keys saved in the app) and an **eye** that shows it in full for 30 seconds after you re-enter your own password; viewing, and a wrong password, are audited, and attempts count with the sign-in limit), **What the screens show** (the selected product's repositories, branches per repository, Jira projects, Jira fix versions) and the settings that stay in `.env`. |
-| **Menu** | Turn menu pages on or off for everyone (Dashboard, Jira Tickets, Repositories, Commits & Pull Requests, Audit Logs, Import / Export) and the **Robot assistant**. A page that is off is gone from the menu and closed by its address too; admins then start on Release Notes. Release Notes and Settings always stay on. Stored as `MENU_HIDDEN` rows in `integration_scope`, audited as `INTEGRATION_SCOPE`. |
+| **Integrations** | **Refresh and test connections** (clears the cache), integration health, the **Jira and Bitbucket connection** (URL, emails, workspace, tokens and the Anthropic key; saved encrypted. A saved key shows as `••••••••` plus its last 4 characters, with **Edit**, **Remove** (keys saved in the app) and an **eye** that shows it in full for 30 seconds after you re-enter your own password; viewing, and a wrong password, are audited, and attempts count with the sign-in limit), **What the screens show** (the selected product's repositories, branches per repository, Jira projects, Jira fix versions). |
+| **Menu** | Admins too. Turn menu pages on or off for everyone (Dashboard, Jira Tickets, Repositories, Commits & Pull Requests, Audit Logs, Import / Export) and the **Robot assistant**. A page that is off is gone from the menu and closed by its address too; admins then start on Release Notes. Release Notes and Settings always stay on. Stored as `MENU_HIDDEN` rows in `integration_scope`, audited as `INTEGRATION_SCOPE`. |
+| **Email logos** | Admins too: the logos an email can have on top, shared by every product (`frontend/src/components/EmailLogos.jsx`). PNG, JPG or GIF, up to 1 MB, at most 50. |
+| **Server settings** | Admins too: the `.env` settings with the value in use, whether it comes from `.env` or is the default, and what it does. Read only; secrets show only as set / not set (`GET /api/admin/server-settings`). List a new setting in `config/server_settings.py`. |
 
 ---
 
@@ -365,7 +378,7 @@ any one rule is enough:
 |---|---|---|
 | Whole Jira project | `CT` | every issue of project CT (all Citi's) |
 | Source Client value | `TT-Citi` | issues whose Jira field `JIRA_SOURCE_CLIENT_FIELD` (default "Source Client") has that value |
-| Single issues | `ICRM-101` | issues added by hand: type them, paste any text with keys in it, or import a CSV / text file (a Jira export works) |
+| Single issues | `ICRM-101` | issues added by hand: paste any text with keys in it (a list, an email, a Jira export). Such an issue is left out of the product's other clients, whatever their project or Source Client rules say, unless it is added by hand there too. **Import from Excel** (.xlsx or .csv, up to 2,000 IDs; sample `frontend/public/samples/jira-ids-sample.xlsx`) checks each ID in Jira, adds the ones found and lists the others with the reason (`POST /api/integrations/products/{id}/jira-rules/import`, `integrations/key_sheet.py`) |
 
 A client without repositories of its own builds from its product's (`release_generator.release_repositories`). Pick
 **C360 → Rona** in the header and use **Import / Export → Draft from a release branch**: the draft keeps only Rona's issues ("Only C360 – Rona's issues are
@@ -398,7 +411,7 @@ branch isn't topped up later (`GET /api/integrations/release-notes/branches?q=`)
 |---|---|
 | Release versions, Latest, uploads, drafts, exports | Jira projects |
 | Linked repositories (Bitbucket, Commits, Dashboard, Draft from Bitbucket) | Branches added to a repository (stored per repository: two products using the **same** repository see the same branches) |
-| Public link | Jira fix versions added in Settings; version start dates (stored by version number) |
+| Public link | Jira fix versions added in Settings (they limit only the Jira Tickets page, not the Dashboard or release notes); version start dates (stored by version number) |
 | Email subject and file name ("IUC – Client A Release 3.2.0") | Release branch naming: only `icrm_release_…` branches are recognised (below) |
 
 When clients use **different repositories**, their branches are fully separate too.
@@ -426,9 +439,14 @@ A read-only release notes page anyone can open without signing in, for customers
 - **Where to get a link:** **Settings → Products**, each card → **Copy**. **New link** replaces the key; the old
   link then stops working for everyone. While the page is on, the Release Notes page's **Copy public link** copies the
   selected product's or client's link.
-- **What it shows:** every version with its changes, highlights, known issues, upgrade notes and screenshots,
+- **What it shows:** the **approved** changes only. A version appears once one of its changes is approved, with its highlights, known issues, upgrade notes and screenshots,
   **without Jira numbers** (left out on the server, not only hidden), without edit buttons, navigation or product
   picker. Upcoming versions are marked "Coming soon".
+- **Header:** the logo, the product's or client's name, its latest version (a link to it), a search box and **✦ Ask**.
+  The **Release notes** line under it opens and closes the title section, filters and side panels, as on the signed-in page.
+- **The robot** answers there too, from that page's release notes only: no Jira numbers, tickets or counts, and never
+  Claude, even for someone signed in (`POST /api/public/assistant/ask?key=`, `THROTTLE_ASSISTANT` per client IP).
+  Turning the robot off in **Settings → Menu** turns it off there as well.
 - **The original link** `/public/release-notes` (no key) still works and shows the first product (C360).
 - **Limits:** `/api/public/...` is rate-limited per client IP (`THROTTLE_PUBLIC`, default `60/min`; behind IIS / nginx
   set `NUM_PROXIES=1`). Screenshots are served with `Cache-Control: public`.
@@ -458,13 +476,17 @@ it; pictures under *Screenshots* go to the gallery; a caption line starts with `
 
 One change per row with a header row; only **Title** is required (Version, Release date, Status, Planned release,
 Category, Jira ID, Description and more are optional). Sample: `frontend/public/samples/iCRM-Release-sample.csv`. On
-the Release Notes page, **Add changes from CSV** adds a file's changes to an existing version.
+the Release Notes page, **Add changes from CSV** adds a file's changes to an existing version: its **CSV format** line has the rules and a sample
+without a Version column (`frontend/public/samples/release-changes-sample.csv`).
 
 ### Draft from Bitbucket
 
 - Every branch named `release/icrm_release_<version>_<date>` in the selected product's repositories is a version
   (`release/icrm_release_10_9_0_18122025` = 10.9.0, 18 Dec 2025; older names use DDMMYY; copies such as `_bkp` or
-  `citi_…` are ignored).
+  `citi_…` are ignored). A branch without `release/` in front (`icrm_release_10_9_0_18122025`) isn't listed as a version;
+  it only serves as the previous version to compare with when that version has no `release/` branch.
+- The version's date is the end of the branch name (day, month, year), not a Git or Jira date. It fills in the draft's
+  release date, which can be edited; an impossible date is left empty.
 - Its changes are the commits on that branch that aren't on the previous version's branch in the same repository.
 - The Jira keys in those commit messages are looked up in Jira: summary → title, description → description, issue
   type → category (Bug → Bug fix; Story / New Feature / Epic → New feature; Security / Vulnerability type or a
@@ -479,7 +501,7 @@ Code: `integrations/release_generator.py`.
 
 ## Screenshots and videos
 
-On the Release Notes page, **Edit release → Add screenshot or video** (one change) or **Add to gallery** (the whole
+On the Release Notes page, **Edit release → Add screenshot or video** (one change) or **Upload to gallery** (the whole
 version) uploads a file, checked from its bytes, not its name:
 
 | Kind | Formats | Largest | Shown as |
@@ -559,9 +581,23 @@ Example: this app's own repository, `https://github.com/Git-aiintelekt/ICRM-Rele
 | Role | Can do |
 |---|---|
 | Super admin, `FULLADMIN` | Everything: every page, uploads and edits, deleting whole versions, products and clients, repositories and branches, users, integrations, menu, audit log, Django Admin |
-| Admin, `RELEASE_ADMIN` | Release notes: create, import, edit, approve, email and download, check sensitive information, plus the pages a Jira viewer reads. Not: Settings / Integrations, Audit Logs, users, products and clients, repositories, deleting a whole version |
+| Admin, `RELEASE_ADMIN` | Release notes: create, import, edit, email and download, check sensitive information, plus the pages a Jira viewer reads. Which menus and Settings tabs is chosen per admin on **Users & access → Can see → Configure** (table `admin_areas`, `accounts/areas.py`, enforced by the server); the usual set is every menu, **Audit log**, **Menu**, **Email logos** and **Server settings** (read only). **Users & access** lets an admin manage users and Jira viewers only, never admins; **Integrations** leaves out the connection keys. Never: approving changes, choosing menus and tabs. Not unless given: users, products and clients, repositories, deleting a whole version |
 | `JIRA_VIEWER` | Release Notes, Dashboard, Jira Tickets, Bitbucket, Commits & Pull Requests (read only) |
 | Signed in, no role | Release Notes (read only) |
+
+**Which products and clients:** super admins and admins see all of them. **Users and Jira viewers see only what a super
+admin assigned** on **Settings → Users & access → Can see → Configure**, and nothing until then (new sign-ups too). A
+product and its clients are ticked one by one, or all at once (**All products and clients** ticks today's; ones added
+later must be ticked too); **Shared (all clients)** under a product is its shared notes, with every client's changes, and
+is offered in the person's picker only when ticked. For
+each one, **Jira projects** can be ticked too (e.g. Citi with CT): only those projects' changes and tickets are shown,
+changes without a Jira key are left out, and so are versions with nothing left, the repository pages, and (for a
+product's shared notes) the summary, highlights, known issues, upgrade notes and gallery, which describe everyone's
+work. The server applies this to every page, screenshots and the assistants (`releases/access.py`, table
+`release_user_access`); the pickers list only what is assigned and disappear when there is just one. **All Jira
+tickets** needs Jira projects, on the person's access or as the client's Jira rules. The **public page**
+is separate: while `PUBLIC_RELEASE_NOTES=true`, anyone with a public link can read it. Changes are audited as
+`ACCESS_CHANGE`.
 
 Roles are granted on **Settings → Users & access** (or in Django Admin); they live in `app_user_security_group` with
 from / thru dates.
@@ -623,7 +659,7 @@ refused from IPs on Spamhaus lists; from a fixed server IP, add it to the domain
 
 ## The robot assistant
 
-A small robot (an original SVG drawing, animated with CSS only) stands in the bottom left corner of every signed-in page;
+A small robot (an original SVG drawing, animated with CSS only) stands in the bottom left corner of every signed-in page and of the public page;
 it doesn't walk around. Hover it for "Ask me about C360 – Citi!"; click it, or **✦ Ask** in the menu, to open the chat
 above it. Its light and eyes
 show its mood: thinking while it looks, a hop when it answers, red on an error.
@@ -694,6 +730,9 @@ each app's `0001_initial`).
 | `release_product_repository` | `releases.ProductRepository` | Which Bitbucket repositories each product or client shows |
 | `release_email_contact` | `releases.EmailContact` | Saved To / Cc addresses of each product or client |
 | `release_email_template` | `releases.EmailTemplate` | Saved email messages, shared by every product |
+| `release_email_logo` | `releases.EmailLogo` | Logos for release notes emails, shared by every product (file in `<UPLOAD_DIR>/release-images/`) |
+| `admin_areas` | `accounts.AdminAreas` | The menus and Settings tabs chosen for an admin; no row = the usual set |
+| `release_user_access` | `releases.UserProductAccess` | The products and clients each user or Jira viewer sees, and the Jira projects of each |
 | `release_version` | `releases.ReleaseVersion` | Versions: product, number, date, status, summary, highlights, known issues, upgrade notes, Latest |
 | `release_item` | `releases.ReleaseItem` | Changes: category, title, description, Jira ID, order |
 | `release_image` | `releases.ReleaseImage` | Screenshots and videos (file in `<UPLOAD_DIR>/release-images/`) |
@@ -701,7 +740,7 @@ each app's `0001_initial`).
 | `app_user`, `app_user_security_group` | `accounts.AppUser`, `AppUserSecurityGroup` | Users and their roles |
 | `revoked_token`, `user_token_cutoff` | `accounts` | Signed-out tokens |
 | `audit_log` | `audit.AuditLog` | The audit log |
-| `integration_scope` | `integrations.IntegrationScope` | Branches, fix versions, added Jira projects and repositories, version start dates, menus turned off, clients' Jira rules |
+| `integration_scope` | `integrations.IntegrationScope` | Branches, fix versions, added Jira projects and repositories, version start dates, versions hidden with their branch, menus turned off, clients' Jira rules |
 | `integration_credential` | `integrations.IntegrationCredential` | Jira / Bitbucket connection settings, encrypted |
 | `jira_issue`, `jira_seed_entry`, `jira_table_entry` | `jira` | The imported Jira list (its tab is hidden on the Jira page) |
 | `django_*`, `auth_*` | Django | Migrations, sessions, admin log, permissions |
@@ -719,6 +758,9 @@ each app's `0001_initial`).
 | `releases/0007_item_sensitive_cleared` | `release_item.sensitive_cleared`: fingerprint of the text an admin marked as safe |
 | `releases/0008_item_full_description` | `release_item.description` becomes `mediumtext`: descriptions may have 2,000 characters (longer Jira ones are cut there; it was 1,000). `manage.py refill_descriptions --apply` reads the ones already cut again from Jira |
 | `releases/0009_rename_icrm_to_c360` | The product iCRM is renamed C360 (a new database too); its clients, versions, repositories, branches and public link stay the same |
+| `accounts/0004_admin_areas` | `admin_areas`, a new table; existing tables are not changed |
+| `releases/0011_email_logo` | `release_email_logo`, a new table; existing tables are not changed |
+| `releases/0010_user_access` | `release_user_access`. Users and Jira viewers see nothing until a super admin assigns their products |
 
 **MySQL 5.5 and migrations:** Django 6 officially supports MySQL 8.0.11+. `config/db_backends/mysql55` lowers the
 version check and creates `DATETIME` columns without fractional seconds. Some of Django's automatic schema changes
@@ -759,19 +801,21 @@ send **`X-Product: <id>`** (the header's product or client; none = the first pro
 | `GET /api/releases`, `/api/releases/{id}`, `/api/releases/version/{v}` | `releases.api` | signed in; the selected product's |
 | `GET /api/release-images/{id}` | `releases.api.release_image` | signed in (session cookie or token) |
 | `GET /api/public/releases`, `/api/public/releases/version/{v}`, `/api/public/product`, `/api/public/release-images/{id}` (all `?key=<public key>`) | `releases.api.public_*` | anyone while `PUBLIC_RELEASE_NOTES=true` (404 otherwise); no Jira numbers |
+| `POST /api/public/assistant/ask?key=<public key>` | `releases.api.public_assistant_ask` | anyone while `PUBLIC_RELEASE_NOTES=true` and the robot is on; release notes only |
 | `GET /api/products` | `releases.api.list_products` | signed in (`publicKey` for admins only) |
 | `POST /api/admin/products` (`{name, parentId?}`), `DELETE /api/admin/products/{id}`, `POST /api/admin/products/{id}/public-key` | `releases.api.add_product`, `remove_product`, `new_public_key` | super admin, audited as `PRODUCT_CHANGE` |
 | `POST /api/integrations/products/{id}/repositories` (`{repository}`), `DELETE .../repositories/{slug}` | `integrations.api.product_repository_*` | super admin, audited as `PRODUCT_CHANGE` |
 | `POST /api/admin/releases/parse` (file), `POST /api/admin/releases` (publish) | `releases.api.parse_upload`, `publish` | admin or super admin |
-| `PATCH/DELETE /api/admin/releases/{id}`; `POST .../{id}/items`, `.../{id}/items/import`, `.../{id}/images`, `.../{id}/approval` (`{approved}`: every change); `GET .../{id}/notes-file`; `POST .../{id}/email`; `GET /api/admin/email-settings`, `POST /api/admin/email-contacts`, `DELETE .../email-contacts/{id}`, `POST /api/admin/email-templates`, `PUT/DELETE .../email-templates/{id}` (addresses are the `X-Product`'s) | `releases.api` | admin or super admin |
-| `PATCH/DELETE /api/admin/release-items/{id}`, `/api/admin/release-images/{id}`; `POST /api/admin/release-items/{id}/approval` (`{approved}`: one change), `.../{id}/safe` (`{safe}`: show a change hidden for sensitive information) | `releases.api` | admin or super admin |
+| `PATCH/DELETE /api/admin/releases/{id}`; `POST .../{id}/items`, `.../{id}/items/import`, `.../{id}/images`, `.../{id}/approval` (`{approved}`: every change; super admins); `GET .../{id}/notes-file`; `POST .../{id}/email`, `.../{id}/email/preview`; `GET/POST /api/admin/email-logos`, `DELETE .../email-logos/{id}`, `GET .../email-logos/{id}/image`; `GET /api/admin/email-settings`, `POST /api/admin/email-contacts`, `DELETE .../email-contacts/{id}`, `POST /api/admin/email-templates`, `PUT/DELETE .../email-templates/{id}` (addresses are the `X-Product`'s) | `releases.api` | admin or super admin |
+| `PATCH/DELETE /api/admin/release-items/{id}`, `/api/admin/release-images/{id}`; `POST /api/admin/release-items/{id}/approval` (`{approved}`: one change; super admins), `.../{id}/safe` (`{safe}`: show a change hidden for sensitive information) | `releases.api` | admin or super admin |
 | `POST /api/auth/register`, `/login`, `/forgot-password`, `/reset-password`, `/change-password`, `/logout`, `/logout-all`; `GET /api/auth/me`, `/api/auth/options` | `accounts.api` | public / signed in |
-| `GET /api/admin/users`, `PATCH /api/admin/users/{id}` | `accounts.api` | super admin |
-| `GET /api/admin/audit-log`, `/api/admin/audit-log.csv` | `audit.api` | super admin |
+| `GET /api/admin/users`, `PATCH /api/admin/users/{id}`, `PUT /api/admin/users/{id}/products` | `accounts.api` | admin with **Users & access** (not for admins' accounts) |
+| `PUT /api/admin/users/{id}/areas` (`{areas}`: an admin's menus and Settings tabs) | `accounts.api` | super admin |
+| `GET /api/admin/audit-log`, `/api/admin/audit-log.csv` | `audit.api` | admin |
 | `GET /api/jira-issues`, `/api/jira-issues/{id}` | `jira.api` | every role, audited |
 | `GET /api/integrations/status`, `/dashboard`, `/jira/{filters,summary,issues,releases}`, `/bitbucket/repositories[/{slug}/{branches,commits,pullrequests}]` | `integrations.api` | every role (denials audited) |
 | `POST /api/integrations/refresh` | `integrations.api.refresh` | admin or super admin, audited |
-| `POST /api/integrations/scope`, `DELETE /api/integrations/scope/{id}` | `integrations.api.scope_*` | super admin, audited as `INTEGRATION_SCOPE` |
+| `POST /api/integrations/scope`, `DELETE /api/integrations/scope/{id}` | `integrations.api.scope_*` | admin with **Integrations**, or with **Menu** for `MENU_HIDDEN` (the menu switches). Audited as `INTEGRATION_SCOPE` |
 | `GET/PUT /api/integrations/credentials` (tokens never returned) | `integrations.api.credentials_settings` | super admin, audited (names only) |
 | `GET /api/integrations/release-notes/versions`, `POST /api/integrations/release-notes/draft` | `integrations.api.release_*` | admin or super admin; nothing is saved |
 | `GET /api/health` | `config.health` | public |

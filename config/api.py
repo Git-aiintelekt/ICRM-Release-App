@@ -14,6 +14,8 @@ from rest_framework.response import Response
 from rest_framework.throttling import SimpleRateThrottle
 from rest_framework.views import exception_handler as drf_exception_handler
 
+from accounts.areas import can_open
+
 _CAMEL_RE = re.compile(r"(?<!^)(?=[A-Z])")
 
 
@@ -103,8 +105,26 @@ class IsAdmin(permissions.BasePermission):
         return request.user.is_admin
 
 
+def CanOpen(*areas):  # noqa: N802 - used as a permission class
+    """Admins who have one of these menus or Settings tabs (accounts/areas.py), and super admins."""
+    class Permission(IsAdmin):
+        message = "This isn't turned on for your account. Ask a super admin (Settings, Users & access)."
+
+        def has_permission(self, request, view):
+            return super().has_permission(request, view) and can_open(request.user, *areas)
+    return Permission
+
+
+def PageOpen(*areas):  # noqa: N802
+    """With another permission, for pages Jira viewers read too: refuses only an admin who doesn't have the page."""
+    class Permission(CanOpen(*areas)):
+        def has_permission(self, request, view):
+            return not request.user.is_admin or super().has_permission(request, view)
+    return Permission
+
+
 class IsSuperAdmin(permissions.BasePermission):
-    """Super admins only: settings, users, connections, products, repositories, the audit log, deleting a version."""
+    """Super admins only: the connections' keys, admins' roles and menus, approving changes, deleting a version."""
     message = "This needs super admin access."
 
     def has_permission(self, request, view):
@@ -147,7 +167,7 @@ class CacheClearThrottle(SimpleRateThrottle):
 
 
 class AssistantThrottle(SimpleRateThrottle):
-    """In-app assistant (robot) questions per signed-in user (THROTTLE_ASSISTANT): no AI, but Jira is read."""
+    """In-app assistant (robot) questions per signed-in user, or per client IP on the public page (THROTTLE_ASSISTANT): no AI, but Jira is read."""
     scope = "assistant"
 
     def get_cache_key(self, request, view):

@@ -5,6 +5,7 @@ import { BranchEditor } from '../components/ScopeEditors';
 import { useAuth } from '../context/AuthContext';
 import { formatDateTime, useApi } from '../lib/integrationData';
 import { getCommits, getIntegrationStatus, getPullRequests } from '../services/integrationsService';
+import { canOpen } from '../lib/areas';
 
 const PR_STATES = [
   { value: '', label: 'All states' },
@@ -292,12 +293,12 @@ function CommitsPage({ search = '' }) {
                   {tab === 'pullrequests' && ' Pull requests into these branches.'}
                 </p>
               )}
-              {user?.isSuperAdmin && (
+              {canOpen(user, 'integrations') && (
                 <button type="button" className="link-button" onClick={() => setManaging((open) => !open)} aria-expanded={managing}>
                   {managing ? 'Done adding / removing branches' : `Add / remove branches of ${slug}`}
                 </button>
               )}
-              {user?.isSuperAdmin && managing && (
+              {canOpen(user, 'integrations') && managing && (
                 <div className="edit-panel">
                   <BranchEditor status={data} slug={slug} onChange={status.reload} />
                 </div>

@@ -3,14 +3,16 @@
 Roles follow iCRM/OFBiz: a user has a role while they hold an active (from_date <= now < thru_date) membership of its
 group, the same rule as UserLoginSecurityGroup ... filterByDate():
 - FULLADMIN, the super admin: everything, Django Admin too;
-- RELEASE_ADMIN, the admin: the release notes (create, edit, approve, email), but not settings, users, products,
-  repositories, the audit log or deleting a whole version;
+- RELEASE_ADMIN, the admin: the release notes (create, edit, email), not approving changes or deleting a whole version;
+  which menus and Settings tabs an admin opens is chosen per admin (areas.py);
 - JIRA_VIEWER: reads the Jira and repository pages.
 """
 from django.contrib.auth.base_user import AbstractBaseUser, BaseUserManager
 from django.db import models, transaction
 from django.db.models import Q
 from django.utils import timezone
+
+from . import areas
 
 SUPER_ADMIN_GROUP_ID = "FULLADMIN"
 ADMIN_GROUP_ID = "RELEASE_ADMIN"
@@ -89,6 +91,12 @@ class AppUser(AbstractBaseUser):
     def is_admin(self) -> bool:
         """Works on the release notes: an admin or a super admin."""
         return self.role in ("superadmin", "admin")
+
+    @property
+    def admin_areas(self) -> tuple[str, ...]:
+        """The menus and Settings tabs of an admin (areas.py)."""
+        row = AdminAreas.objects.filter(user_id=self.pk).first()
+        return areas.DEFAULT if row is None else row.listed
 
     @property
     def can_view_jira(self) -> bool:
@@ -191,6 +199,21 @@ class PasswordChangeRequired(models.Model):
     class Meta:
         db_table = "password_change_required"
         verbose_name = "required password change"
+
+
+class AdminAreas(models.Model):
+    """The menus and Settings tabs a super admin chose for this admin; no row = the usual ones (areas.DEFAULT)."""
+    user = models.OneToOneField(AppUser, on_delete=models.CASCADE, primary_key=True, db_constraint=False,
+                                related_name="+", db_column="user_id")
+    areas = models.CharField(max_length=255, blank=True, default="")
+
+    class Meta:
+        db_table = "admin_areas"
+        verbose_name = "admin's menus and tabs"
+
+    @property
+    def listed(self) -> tuple[str, ...]:
+        return tuple(a for a in areas.AREAS if a in self.areas.split(","))
 
 
 class RevokedToken(models.Model):

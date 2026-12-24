@@ -20,19 +20,22 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime
 
 from django.conf import settings
-from rest_framework import serializers
+from django.db import transaction
+from rest_framework import exceptions, serializers
 from django.views.decorators.cache import never_cache
-from rest_framework.decorators import api_view, permission_classes, throttle_classes
+from rest_framework.decorators import api_view, parser_classes, permission_classes, throttle_classes
+from rest_framework.parsers import MultiPartParser
 from rest_framework.response import Response
 
 from audit import models as audit
 from audit.service import record
-from config.api import CacheClearThrottle, IsAdmin, IsSuperAdmin, LoginThrottle
+from accounts.areas import can_open
+from config.api import CacheClearThrottle, CanOpen, IsAdmin, IsSuperAdmin, LoginThrottle, PageOpen
 from jira.api import JiraAccess
-from releases import products
+from releases import access, products
 from releases.models import Product, ProductRepository, ReleaseItem, ReleaseVersion
 
-from . import bitbucket_client, cache, client_rules, credentials, github_client, jira_client, release_generator, repos, scope
+from . import bitbucket_client, cache, client_rules, credentials, github_client, jira_client, key_sheet, release_generator, repos, scope
 from .bitbucket_client import BRANCH_RE, SLUG_RE, BitbucketClient
 from .github_client import GitHubClient
 from .repo_names import INVALID_TEXT, is_github, is_valid
@@ -93,7 +96,9 @@ def _branches(request, slug, sc) -> list[str]:
 
 
 def _app_versions(product) -> list[str]:
-    return list(ReleaseVersion.objects.filter(product_id=product.id).order_by("-release_date").values_list("version", flat=True))
+    hidden = scope.hidden_versions(product.id)
+    found = ReleaseVersion.objects.filter(product_id=product.id).order_by("-release_date").values_list("version", flat=True)
+    return [v for v in found if v not in hidden]
 
 
 def _service_status(module, service) -> dict:
@@ -120,12 +125,40 @@ def status_json(product, sc=None) -> dict:
     }
 
 
+def _status_for(user, product, sc=None) -> dict:
+    """status_json; for a person with assigned products, without the names of other products' repositories."""
+    body = status_json(product, sc)
+    if access.for_user(user) is None:
+        return body
+    own = [] if access.projects_for(user, product) else body["bitbucket"]["repositories"]
+    branches = {slug: names for slug, names in body["scope"]["branches"].items() if slug in own}
+    return {**body, "scope": {**body["scope"], "branches": branches, "entries": []},
+            "bitbucket": {**body["bitbucket"], "repositories": own, "allRepositories": own, "baseRepositories": []},
+            "github": {**body["github"], "repositories": [r for r in body["github"]["repositories"] if r in own]}}
+
+
+def _refuse_totals(request) -> None:
+    """Counts over every Jira project aren't for a person who has only some products or clients."""
+    if access.for_user(request.user) is not None:
+        raise exceptions.PermissionDenied("These totals cover every product and client. Open the Dashboard for yours.")
+
+
+def _own_repository(request, slug) -> None:
+    """A person with assigned products reads only the repositories of the one picked."""
+    if access.for_user(request.user) is None:
+        return
+    product = products.from_request(request)
+    access.refuse_if_limited(request.user, product)
+    if slug not in bitbucket_client.repositories(product):
+        raise exceptions.PermissionDenied(f"{slug} is not a repository of {product.label}.")
+
+
 # ---- status / refresh ----
 
 @api_view(["GET"])
 @permission_classes([JiraAccess])
 def status(request):
-    return Response(status_json(products.from_request(request)))
+    return Response(_status_for(request.user, products.from_request(request)))
 
 
 @api_view(["POST"])
@@ -169,7 +202,7 @@ def refresh(request):
 # ---- Jira ----
 
 @api_view(["GET"])
-@permission_classes([JiraAccess])
+@permission_classes([JiraAccess, PageOpen("jira", "integrations")])
 @service_errors
 def jira_filters(request):
     client = JiraClient()
@@ -185,9 +218,10 @@ def jira_filters(request):
 
 
 @api_view(["GET"])
-@permission_classes([JiraAccess])
+@permission_classes([JiraAccess, PageOpen("jira")])
 @service_errors
 def jira_summary(request):
+    _refuse_totals(request)
     return Response(JiraClient().summary(_fix_versions(request, scope.current())))
 
 
@@ -205,7 +239,7 @@ def _date(params, name) -> date | None:
 
 
 @api_view(["GET"])
-@permission_classes([JiraAccess])
+@permission_classes([JiraAccess, PageOpen("jira")])
 @service_errors
 def jira_issues(request):
     params = request.query_params
@@ -225,9 +259,16 @@ def jira_issues(request):
     client = JiraClient()
     release = (params.get("release") or "").strip()
     product = products.from_request(request)
-    keys = _release_keys(client, product, release) if release else None
+    projects = access.projects_for(request.user, product)
+    keys = _release_keys(client, product, release, projects) if release else None
     # No release: every ticket in Jira, but for a client only its own (its Jira rules as a JQL condition).
     extra = None if release else client_rules.jql_clause(client_rules.rules_for(product))
+    if projects:
+        extra = " AND ".join(filter(None, [extra, f"project in {jira_client.jql_list(projects)}"]))
+    elif not release and extra is None and access.for_user(request.user) is not None:
+        # Without Jira projects or client rules nothing says which tickets are this product's: all would be everyone's.
+        raise BadQuery(f"All Jira tickets can't be shown for {product.label}: no Jira projects are set for it or for "
+                       "your account. Pick a release, or ask a super admin to add the projects.")
     jql = client.build_jql(text=text, issue_types=_names(request, "type"), statuses=_names(request, "status"),
                            state=state, fix_versions=_fix_versions(request, scope.current()),
                            created_from=created_from, created_to=created_to, keys=keys, extra=extra)
@@ -237,21 +278,24 @@ def jira_issues(request):
     return Response({**client.search(jql, page_token=token, limit=limit), "jql": shown})
 
 
-def _release_keys(client, product, version: str) -> list[str]:
+def _release_keys(client, product, version: str, projects=()) -> list[str]:
     """The Jira IDs of a published release (found in its release branch's commits) that Jira shows this account."""
-    if not ReleaseVersion.objects.filter(product_id=product.id, version=version).exists():
+    if not ReleaseVersion.objects.filter(product_id=product.id, version=version).exists() \
+            or version in scope.hidden_versions(product.id):
         raise serializers.ValidationError({"release": f"No published {product.label} release {version}."})
     keys = sorted({k.upper() for k in ReleaseItem.objects.filter(release_version__product_id=product.id,
                                                                  release_version__version=version)
                    .exclude(jira_id__isnull=True).exclude(jira_id="").values_list("jira_id", flat=True)})
+    keys = [k for k in keys if access.key_allowed(k, projects)]
     known = client.issue_statuses(keys)
     return [k for k in keys if k in known]
 
 
 @api_view(["GET"])
-@permission_classes([JiraAccess])
+@permission_classes([JiraAccess, PageOpen("jira")])
 @service_errors
 def jira_releases(request):
+    _refuse_totals(request)
     return Response(JiraClient().release_summaries(_app_versions(products.from_request(request)),
                                                    only=scope.current()["fixVersions"]))
 
@@ -286,12 +330,14 @@ def with_jira_status(items: list[dict]) -> tuple[list[dict], str | None]:
 
 
 @api_view(["GET"])
-@permission_classes([JiraAccess])
+@permission_classes([JiraAccess, PageOpen("repositories")])
 @service_errors
 def bitbucket_repositories(request):
     """The product's or client's repositories, and the branches added to each of them (other products' left out)."""
     client = repos.Client()
-    slugs = bitbucket_client.repositories(products.from_request(request))
+    product = products.from_request(request)
+    access.refuse_if_limited(request.user, product)
+    slugs = bitbucket_client.repositories(product)
     found = []
     for slug in slugs:
         try:
@@ -304,18 +350,20 @@ def bitbucket_repositories(request):
 
 
 @api_view(["GET"])
-@permission_classes([JiraAccess])
+@permission_classes([JiraAccess, PageOpen("repositories")])
 @service_errors
 def bitbucket_branches(request, slug):
+    _own_repository(request, slug)
     q = (request.query_params.get("q") or "").strip() or None
     only = scope.current()["branches"].get(slug, [])
     return Response({**repos.Client().branches(slug, query=q, only=only, **_paging(request)), "scopeBranches": only})
 
 
 @api_view(["GET"])
-@permission_classes([JiraAccess])
+@permission_classes([JiraAccess, PageOpen("commits")])
 @service_errors
 def bitbucket_commits(request, slug):
+    _own_repository(request, slug)
     client = repos.Client()
     branches = _branches(request, slug, scope.current())
     data = client.commits(slug, branches=branches, exclude=release_generator.previous_branches(client, slug, branches),
@@ -325,9 +373,10 @@ def bitbucket_commits(request, slug):
 
 
 @api_view(["GET"])
-@permission_classes([JiraAccess])
+@permission_classes([JiraAccess, PageOpen("commits")])
 @service_errors
 def bitbucket_pull_requests(request, slug):
+    _own_repository(request, slug)
     state = (request.query_params.get("state") or "").strip().upper() or None
     data = repos.Client().pull_requests(slug, state=state, branches=_branches(request, slug, scope.current()),
                                            **_paging(request))
@@ -377,9 +426,9 @@ def _branch_keys(entry) -> dict:
         return {"keys": None, "source": "published", "commitsCut": False, "bitbucketError": str(exc)}
 
 
-def _release_branch_counts(client, product, sc) -> list[dict]:
+def _release_branch_counts(client, product, sc, projects=()) -> list[dict]:
     """Per published release from a release/ branch in the scope: its Jira issues (the keys in the branch's commits now)
-    with their live status, all and bugs only. Newest version first. Releases are counted in parallel."""
+    with their live status, all and bugs only. projects: only these Jira projects' issues. Newest version first. Releases are counted in parallel."""
     entries = release_generator.published_branches(product, sc["branches"])
     saved = {e["version"]: _saved_keys(product, e["version"]) for e in entries}  # the database is read here only
     rules = client_rules.rules_for(product)
@@ -393,7 +442,7 @@ def _release_branch_counts(client, product, sc) -> list[dict]:
             # A client sharing the product's branch: only its own issues, as its release notes were drafted.
             found["clientIssues"] = True
             keys = release_generator.client_issues(product, keys, rules)[2]
-        return _counted_row(client, entry, found, keys)
+        return _counted_row(client, entry, found, [k for k in keys if access.key_allowed(k, projects)])
 
     with ThreadPoolExecutor(max_workers=4) as pool:
         rows = list(pool.map(count, entries))
@@ -444,19 +493,20 @@ def _breakdown(current: dict) -> dict:
     }
 
 
-def release_counts(product, *, client=None, sc=None, fresh=False) -> tuple[list[dict], float]:
+def release_counts(product, *, client=None, sc=None, fresh=False, projects=()) -> tuple[list[dict], float]:
     """The Dashboard's rows (each published release branch's Jira counts, breakdown and open tickets) and when they
     were read: cached, the last value at once (see cached_or_stale). Also used by the in-app assistant."""
     sc = sc or scope.current()
     client = client or JiraClient()
     rules = client_rules.rules_for(product)  # a changed rule must not show counts made with the old ones
     return cache.cached_or_stale("Jira", "dashboard-counts",
-                                 [product.id, sc["branches"], {k: sorted(e["value"] for e in v) for k, v in rules.items()}],
-                                 lambda: _release_branch_counts(client, product, sc), fresh=fresh)
+                                 [product.id, sc["branches"], {k: sorted(e["value"] for e in v) for k, v in rules.items()},
+                                  sorted(projects)],
+                                 lambda: _release_branch_counts(client, product, sc, projects), fresh=fresh)
 
 
 @api_view(["GET"])
-@permission_classes([JiraAccess])
+@permission_classes([JiraAccess, PageOpen("dashboard")])
 def dashboard(request):
     """The ticket counts of the published release branches (none published yet: no counts) and integration health.
 
@@ -471,7 +521,8 @@ def dashboard(request):
         fresh = request.query_params.get("fresh") == "1"
 
         def counts():
-            rows, fetched_at = release_counts(product, client=client, sc=sc, fresh=fresh)
+            rows, fetched_at = release_counts(product, client=client, sc=sc, fresh=fresh,
+                                              projects=access.projects_for(request.user, product))
             body["updatedAt"] = datetime.fromtimestamp(fetched_at).isoformat(timespec="seconds")
             return rows
 
@@ -483,7 +534,7 @@ def dashboard(request):
         _section(lambda: BitbucketClient().repository(bitbucket_client.own_repositories()[0]))
     if github_client.is_configured() and github_client.own_repositories():
         _section(lambda: GitHubClient().repository(github_client.own_repositories()[0]))
-    body["status"] = status_json(product, sc)
+    body["status"] = _status_for(request.user, product, sc)
     return Response(body)
 
 
@@ -563,6 +614,11 @@ def _scope_label(row) -> str:
             REPOSITORY_HIDDEN: "hidden repository ", MENU_HIDDEN: "turned-off menu "}.get(row.kind, "fix version ") + str(row)
 
 
+def _versions_changed(request, releases, details) -> None:
+    for release in releases:
+        record(request, audit.RELEASE_EDIT, request.user, target=release, details=details)
+
+
 def _scope_changed(request, row, verb) -> Response:
     scope.forget()
     cache.invalidate()
@@ -594,10 +650,17 @@ def _repository_add(request, slug):
     return _scope_changed(request, row, "added")
 
 
+def _refuse_scope(request, kind) -> None:
+    """The menu switches belong to the Menu tab, every other scope setting to Integrations."""
+    if not can_open(request.user, "menu" if kind == MENU_HIDDEN else "integrations"):
+        raise exceptions.PermissionDenied(CanOpen().message)
+
+
 @api_view(["POST"])
-@permission_classes([IsSuperAdmin])
+@permission_classes([IsAdmin])
 @service_errors
 def scope_add(request):
+    _refuse_scope(request, request.data.get("kind") if isinstance(request.data, dict) else None)
     s = ScopeSerializer(data=request.data, context={"request": request})
     s.is_valid(raise_exception=True)
     kind, repository, value = s.validated_data["kind"], s.validated_data["repository"], s.validated_data["value"]
@@ -612,20 +675,34 @@ def scope_add(request):
         _refuse_last_repository(value)
         _drop_branches(value)
     _check_exists(kind, repository, value)
-    row = IntegrationScope.objects.create(kind=kind, repository=repository, value=value, added_by=request.user)
+    with transaction.atomic():
+        row = IntegrationScope.objects.create(kind=kind, repository=repository, value=value, added_by=request.user)
+        if kind == BRANCH:
+            _versions_changed(request, release_generator.show_versions_of(repository, value),
+                              f"shown again: branch {repository}:{value} was added")
     return _scope_changed(request, row, "added")
 
 
 @api_view(["DELETE"])
-@permission_classes([IsSuperAdmin])
+@permission_classes([IsAdmin])
 def scope_remove(request, scope_id):
     row = IntegrationScope.objects.filter(pk=scope_id).first()
+    _refuse_scope(request, row.kind if row else None)
     if row is None:
         return Response({"detail": "Not found."}, status=404)
     if row.kind == REPOSITORY:
         _refuse_last_repository(row.value)
         _drop_branches(row.value)
-    row.delete()
+    others = release_generator.same_version_rows(products.from_request(request), row) if row.kind == BRANCH else []
+    with transaction.atomic():
+        for other in others:
+            other.delete()
+            record(request, audit.INTEGRATION_SCOPE, request.user, target=str(other),
+                   details=f"removed {_scope_label(other)} (same version)")
+        row.delete()
+        if row.kind == BRANCH:
+            _versions_changed(request, release_generator.hide_versions_of(row.repository, row.value, request.user),
+                              f"hidden (notes kept): branch {row.repository}:{row.value} was removed")
     return _scope_changed(request, row, "removed")
 
 
@@ -726,7 +803,7 @@ def credential_reveal(request):
 # ---- release notes drafted from Bitbucket release branches ----
 
 @api_view(["GET"])
-@permission_classes([IsAdmin])
+@permission_classes([CanOpen("import")])
 @service_errors
 def release_versions(request):
     return Response(release_generator.versions(products.from_request(request)))
@@ -754,7 +831,7 @@ class GenerateSerializer(serializers.Serializer):
 
 
 @api_view(["POST"])
-@permission_classes([IsAdmin])
+@permission_classes([CanOpen("import")])
 @service_errors
 def release_draft(request):
     s = GenerateSerializer(data=request.data)
@@ -764,7 +841,7 @@ def release_draft(request):
 
 
 @api_view(["GET"])
-@permission_classes([IsAdmin])
+@permission_classes([CanOpen("import")])
 @service_errors
 def release_branch_search(request):
     """?q=citi: branches of the selected product's (or client's) repositories with that in their name."""
@@ -792,7 +869,7 @@ def _product_or_404(product_id) -> Product | None:
 
 
 @api_view(["POST"])
-@permission_classes([IsSuperAdmin])
+@permission_classes([CanOpen("products", "integrations")])
 @service_errors
 def product_repository_add(request, product_id):
     """Link a repository to the product. One the app doesn't have yet is checked in Bitbucket or GitHub and added first."""
@@ -819,7 +896,7 @@ def product_repository_add(request, product_id):
 
 
 @api_view(["DELETE"])
-@permission_classes([IsSuperAdmin])
+@permission_classes([CanOpen("products", "integrations")])
 def product_repository_remove(request, product_id, slug):
     """Unlink a repository from the product. It stays in the app (other products may use it); a repository no
     product uses any more just isn't shown anywhere."""
@@ -883,7 +960,7 @@ def _rules_json(product) -> dict:
 
 
 @api_view(["GET", "POST"])
-@permission_classes([IsSuperAdmin])
+@permission_classes([CanOpen("products")])
 def client_rule_list(request, product_id):
     """GET: the client's rules. POST {kind, values, text}: add them (ones it has already are skipped)."""
     product, error = _client_or_error(product_id)
@@ -894,8 +971,18 @@ def client_rule_list(request, product_id):
     s = ClientRuleSerializer(data=request.data)
     s.is_valid(raise_exception=True)
     kind, values = s.validated_data["kind"], s.validated_data["values"]
-    have = {v.upper() for v in IntegrationScope.objects.filter(kind=kind, repository=client_rules.owner(product))
+    new = _save_rules(request, product, kind, values)
+    return Response({**_rules_json(product), "added": len(new), "skipped": len(values) - len(new)}, status=201)
+
+
+def _saved_values(product, kind) -> set[str]:
+    return {v.upper() for v in IntegrationScope.objects.filter(kind=kind, repository=client_rules.owner(product))
             .values_list("value", flat=True)}
+
+
+def _save_rules(request, product, kind, values) -> list[str]:
+    """Add the values the client doesn't have yet; returns those."""
+    have = _saved_values(product, kind)
     new = [v for v in values if v.upper() not in have]
     IntegrationScope.objects.bulk_create([IntegrationScope(kind=kind, repository=client_rules.owner(product), value=v,
                                                            added_by=request.user) for v in new])
@@ -904,11 +991,49 @@ def client_rule_list(request, product_id):
         shown = ", ".join(new[:30]) + (" …" if len(new) > 30 else "")
         what = {CLIENT_PROJECT: "Jira projects", CLIENT_SOURCE: "Source Client values", CLIENT_ISSUE: "Jira issues"}[kind]
         record(request, audit.PRODUCT_CHANGE, request.user, target=product.label, details=f"added {what}: {shown}")
-    return Response({**_rules_json(product), "added": len(new), "skipped": len(values) - len(new)}, status=201)
+    return new
+
+
+@api_view(["POST"])
+@permission_classes([CanOpen("products")])
+@parser_classes([MultiPartParser])
+@service_errors
+def client_issue_import(request, product_id):
+    """Multipart `file`: an Excel or CSV file with a column of Jira IDs (key_sheet.py). The ones Jira has become the
+    client's single issues; `notAdded` lists the others with their row and the reason."""
+    product, error = _client_or_error(product_id)
+    if error:
+        return error
+    upload = request.FILES.get("file")
+    if upload is None:
+        raise BadQuery("Choose a file.")
+    try:
+        rows = key_sheet.read(upload.name, upload.read(key_sheet.MAX_BYTES + 1))
+    except key_sheet.SheetError as exc:
+        raise BadQuery(str(exc))
+    if not rows:
+        raise BadQuery("The file has no Jira IDs: put them in the Jira ID column, one per row.")
+    if len(rows) > MAX_RULES_AT_ONCE:
+        raise BadQuery(f"The file has {len(rows)} Jira IDs: import at most {MAX_RULES_AT_ONCE} at once.")
+    keys = {text.upper() for _, text in rows if client_rules.ISSUE_RE.match(text.upper())}
+    known = JiraClient().issue_statuses(keys)  # Jira not answering is an error: nothing is added unchecked
+    have, chosen, not_added = _saved_values(product, CLIENT_ISSUE), [], []
+    for row, text in rows:
+        key = text.upper()
+        reason = ("Not a Jira ID (it looks like CS-123)" if key not in keys
+                  else "Not found in Jira, or the app's Jira account can't see it" if key not in known
+                  else "Already added" if key in have
+                  else "More than once in the file" if key in chosen else None)
+        if reason:
+            not_added.append({"row": row, "value": text[:100], "reason": reason})
+        else:
+            chosen.append(key)
+    new = _save_rules(request, product, CLIENT_ISSUE, chosen)
+    return Response({**_rules_json(product), "added": len(new), "notAdded": not_added}, status=201)
 
 
 @api_view(["DELETE"])
-@permission_classes([IsSuperAdmin])
+@permission_classes([CanOpen("products")])
 def client_rule_remove(request, product_id, rule_id):
     """Remove one rule, or with rule_id 0 and ?kind=issue every hand-added issue of the client."""
     product, error = _client_or_error(product_id)

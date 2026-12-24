@@ -10,6 +10,8 @@ import urllib.error
 import urllib.parse
 from email.message import Message
 
+from accounts import areas
+
 TEST_SETTINGS = {
     "JIRA_BASE_URL": "https://jira.test",
     "JIRA_CLOUD_ID": "",
@@ -111,6 +113,7 @@ class FakeUser:
         self.is_admin = admin
         self.is_super_admin = admin if superadmin is None else superadmin  # admin=True alone: may do everything
         self.can_view_jira = admin or jira
+        self.admin_areas = areas.DEFAULT
         self.is_authenticated = True
         self.is_active = True
         self.must_change_password = False

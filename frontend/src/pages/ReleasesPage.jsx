@@ -11,9 +11,11 @@ import { publicKeyOf, publicLink } from '../lib/navigation';
 import { onReleaseChange } from '../lib/releaseChanges';
 import { CATEGORIES, CATEGORY_ORDER, formatReleaseDate, versionAnchor } from '../lib/releaseFormat';
 import { usePanel } from '../lib/usePanel';
+import { usePublicInfo } from '../lib/usePublicInfo';
 import { Link, useLocation } from '../lib/router';
 import { getAuthOptions } from '../services/authService';
-import { getPublicProduct, getPublicReleases, getReleases, getReleasesToCheck } from '../services/releaseService';
+import { getPublicReleases, getReleases, getReleasesToCheck } from '../services/releaseService';
+import { canOpen } from '../lib/areas';
 
 // Release manager only, while the public page is switched on: copies its link (or one version's) to share.
 function CopyPublicLinkButton() {
@@ -47,7 +49,7 @@ function CopyPublicLinkButton() {
       className="button button-secondary hero-action copy-link-button"
       onClick={copy}
       aria-label={copied ? 'Link copied' : 'Copy public link'}
-      title="Copy public link: anyone with this link can read the release notes without signing in (no Jira numbers)"
+      title="Copy public link: anyone with this link can read the approved changes without signing in (no Jira numbers)"
     >
       <Icon name={copied ? 'check' : 'link'} />
       {copied ? 'Link copied' : 'Copy public link'}
@@ -216,8 +218,8 @@ function ReleasesPage({ publicView = false }) {
   const { product } = useProduct();
   // The public page: the product or client its link's key names (no product picker there).
   const publicKey = publicView ? publicKeyOf(window.location.pathname) : null;
-  const [publicLabel, setPublicLabel] = useState(null);
-  const productName = (publicView ? publicLabel : product?.label) ?? 'C360';
+  const publicLabel = usePublicInfo(publicKey, publicView)?.label;
+  const productName = publicView ? (publicLabel ?? 'C360') : (product?.label ?? 'product');
   const user = publicView ? null : signedInUser;
   const isAdmin = Boolean(user?.isAdmin);
   // Admins also get the changes hidden for sensitive information: only the "Sensitive info" button shows those.
@@ -228,33 +230,28 @@ function ReleasesPage({ publicView = false }) {
   );
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
-  const [query, setQuery] = useState(() => (publicView ? '' : new URLSearchParams(window.location.search).get('q') ?? ''));
+  const [query, setQuery] = useState(() => new URLSearchParams(window.location.search).get('q') ?? '');
   const { search: urlSearch } = useLocation();
   // The header's search box sends ?q=...: follow it while this page stays open (state adjusted during render).
   const [seenSearch, setSeenSearch] = useState(urlSearch);
   if (urlSearch !== seenSearch) {
     setSeenSearch(urlSearch);
     const q = new URLSearchParams(urlSearch).get('q');
-    if (!publicView && q !== null) setQuery(q);
+    if (q !== null || publicView) setQuery(q ?? '');
   }
   const [category, setCategory] = useState('ALL');
   // The side panels: closed until opened, so the release notes get the width. The public page starts with both open.
   const panelKey = `releases-${publicView ? 'public-' : ''}`;
   const [versionsOpen, toggleVersions] = usePanel(`${panelKey}versions-open`, publicView);
   const [glanceOpen, toggleGlance] = usePanel(`${panelKey}glance-open`, publicView);
-  // The top section with the search and filters. Closing it closes the side panels it opens too.
-  const intro = usePanel('page-intro-Release notes-open');
-  const toolsShown = publicView || intro[0];
-  const showVersions = toolsShown && versionsOpen;
-  const showGlance = toolsShown && glanceOpen;
+  // The top section with the search and filters. Closing it closes the side panels it opens too. The public page starts
+  // with it open.
+  const intro = usePanel(`page-intro-${publicView ? 'public-' : ''}Release notes-open`, publicView);
+  const showVersions = intro[0] && versionsOpen;
+  const showGlance = intro[0] && glanceOpen;
   const [activeAnchor, setActiveAnchor] = useState(null);
 
   useEffect(() => {
-    if (publicView) {
-      getPublicProduct(publicKey)
-        .then((p) => setPublicLabel(p.label))
-        .catch(() => null);
-    }
     (publicView ? getPublicReleases(publicKey) : isAdmin ? getReleasesToCheck() : getReleases())
       .then(setReleases)
       .catch((err) =>
@@ -366,44 +363,34 @@ function ReleasesPage({ publicView = false }) {
 
   return (
     <div className="page releases-page">
-      {publicView ? (
-        <section className="page-hero">
-          <h1>Release notes</h1>
-          <IntroText stats={releases.length > 0 && releaseStats(releases)}>
-            New features, improvements and bug fixes shipped in every {productName} release.
-          </IntroText>
-        </section>
-      ) : (
-        <PageIntro
-          title="Release notes"
-          panel={intro}
-          aside={
-            !intro[0] &&
-            filtering && (
-              <p className="page-intro-filter">
-                Showing only {filter}
-                <button
-                  type="button"
-                  className="link-button"
-                  onClick={() => {
-                    setQuery('');
-                    setCategory('ALL');
-                  }}
-                >
-                  Show all
-                </button>
-              </p>
-            )
-          }
-        >
-          <IntroText stats={releases.length > 0 && releaseStats(releases)}>
-            New features, improvements and bug fixes shipped in every {productName} release, linked to their Jira tickets.
-          </IntroText>
-          {tools}
-        </PageIntro>
-      )}
-
-      {publicView && tools}
+      <PageIntro
+        title="Release notes"
+        panel={intro}
+        aside={
+          !intro[0] &&
+          filtering && (
+            <p className="page-intro-filter">
+              Showing only {filter}
+              <button
+                type="button"
+                className="link-button"
+                onClick={() => {
+                  setQuery('');
+                  setCategory('ALL');
+                }}
+              >
+                Show all
+              </button>
+            </p>
+          )
+        }
+      >
+        <IntroText stats={releases.length > 0 && releaseStats(releases)}>
+          New features, improvements and bug fixes shipped in every {productName} release
+          {publicView ? '.' : ', linked to their Jira tickets.'}
+        </IntroText>
+        {tools}
+      </PageIntro>
 
       {user?.isAdmin && (
         <HeaderActions>
@@ -411,9 +398,11 @@ function ReleasesPage({ publicView = false }) {
             releases={allReleases}
             onSaved={(updated) => setReleases((current) => current.map((r) => (r.id === updated.id ? updated : r)))}
           />
-          <Link to="/upload" className="button button-primary hero-action">
-            Create release notes
-          </Link>
+          {canOpen(user, 'import') && (
+            <Link to="/upload" className="button button-primary hero-action">
+              Create release notes
+            </Link>
+          )}
           <CopyPublicLinkButton />
         </HeaderActions>
       )}
@@ -474,6 +463,7 @@ function ReleasesPage({ publicView = false }) {
                 items={items}
                 filtering={filtering}
                 canEdit={Boolean(user?.isAdmin)}
+                canApprove={Boolean(user?.isSuperAdmin)}
                 canDelete={Boolean(user?.isSuperAdmin)}
                 onChange={(updated) => {
                   const before = releases.find((r) => r.id === updated.id);

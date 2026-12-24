@@ -8,6 +8,10 @@ const SLUG_RE = /^[A-Za-z0-9._-]+$/;
 const GITHUB_RE = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9._-]+$/;
 const validRepository = (name) => (name.includes('/') ? GITHUB_RE.test(name) : SLUG_RE.test(name));
 
+// The version of a release branch: 'release/icrm_release_10_8_5_08102025' -> '10.8.5' (release_generator.BRANCH_RE).
+const releaseVersion = (name) =>
+  name.match(/^release\/icrm_release_(\d+(?:_\d+)*)_(?:\d{8}|\d{6})$/)?.[1].split('_').map(Number).join('.') ?? null;
+
 // Runs an add / remove call, then tells the page to reload the integration status.
 function useScopeRun(onChange) {
   const [busy, setBusy] = useState(false);
@@ -68,10 +72,23 @@ export function BranchEditor({ status, slug, onChange }) {
     event.preventDefault();
     if (await run(() => addScope({ kind: 'BRANCH', repository: repo, value: branch.trim() }))) setBranch('');
   };
+  const remove = async (entry) => {
+    const version = releaseVersion(entry.value);
+    // The server removes the version's branches in all these repositories together (release_generator.same_version_rows).
+    const from = entries
+      .filter((e) => version && repositories.includes(e.repository) && releaseVersion(e.value) === version)
+      .map((e) => e.repository);
+    if (version && !window.confirm(
+      `Remove version ${version}? Its release branch is removed from ${from.join(' and ')}, and the version no longer shows on the Dashboard, Release Notes, Jira Tickets, Commits & Pull Requests and the public page. Its notes are kept: add the branch back to show it again.`
+    )) {
+      return;
+    }
+    await run(() => removeScope(entry.id));
+  };
   const chipsFor = (name) =>
     entries
       .filter((e) => e.repository === name)
-      .map((e) => ({ key: e.id, label: e.value, onRemove: () => run(() => removeScope(e.id)) }));
+      .map((e) => ({ key: e.id, label: e.value, onRemove: () => remove(e) }));
 
   return (
     <div className="scope-editor">

@@ -61,17 +61,24 @@ export function deleteImage(imageId) {
 
 // One release's approved changes as a Word document, emailed as an attachment. Resolves to { delivery, recipients, attachment }.
 // files: extra File objects to attach (sent as multipart then). Resolves to { delivery, recipients, attachment, files }.
-export function emailReleaseNotes(releaseId, { to, cc, message, files = [] }) {
+export function emailReleaseNotes(releaseId, { to, cc, message, logo = null, align = 'left', notes = false, files = [] }) {
   if (!files.length) {
-    return apiFetch(`/api/admin/releases/${releaseId}/email`, { method: 'POST', json: { to, cc, message } });
+    return apiFetch(`/api/admin/releases/${releaseId}/email`, { method: 'POST', json: { to, cc, message, logo, align, notes } });
   }
   const body = new FormData();
   to.forEach((a) => body.append('to', a));
   cc.forEach((a) => body.append('cc', a));
   body.append('message', message);
+  if (logo) body.append('logo', logo);
+  body.append('align', align);
+  body.append('notes', notes);
   files.forEach((f) => body.append('files', f));
   return apiFetch(`/api/admin/releases/${releaseId}/email`, { method: 'POST', body });
 }
+
+// The email as it would be sent and its document's text; nothing is sent.
+export const previewReleaseEmail = (releaseId, { to, cc, message, logo, align, notes }) =>
+  apiFetch(`/api/admin/releases/${releaseId}/email/preview`, { method: 'POST', json: { to, cc, message, logo, align, notes } });
 
 // The same Word document, downloaded (fetched with the sign-in token, so a plain link wouldn't work).
 export async function downloadReleaseNotes(releaseId) {
@@ -97,6 +104,16 @@ export async function downloadReleaseNotes(releaseId) {
 export const getEmailSettings = () => apiFetch('/api/admin/email-settings');
 export const saveEmailContacts = (kind, emails) => apiFetch('/api/admin/email-contacts', { method: 'POST', json: { kind, emails } });
 export const removeEmailContact = (id) => apiFetch(`/api/admin/email-contacts/${id}`, { method: 'DELETE' });
+// The logos an email can have on top, shared by every product. Each call resolves to the whole list [{id, name, url}].
+export const getEmailLogos = () => apiFetch('/api/admin/email-logos');
+export function addEmailLogo(name, file) {
+  const body = new FormData();
+  body.append('name', name);
+  body.append('file', file);
+  return apiFetch('/api/admin/email-logos', { method: 'POST', body });
+}
+export const removeEmailLogo = (id) => apiFetch(`/api/admin/email-logos/${id}`, { method: 'DELETE' });
+
 export const addEmailTemplate = (name, message) => apiFetch('/api/admin/email-templates', { method: 'POST', json: { name, message } });
 export const updateEmailTemplate = (id, name, message) =>
   apiFetch(`/api/admin/email-templates/${id}`, { method: 'PUT', json: { name, message } });

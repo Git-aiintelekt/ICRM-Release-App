@@ -17,7 +17,7 @@ export function getPublicReleases(key) {
   return apiFetch(`/api/public/releases${keyQuery(key)}`);
 }
 
-// { label }: the product or client the public link shows.
+// { label, latestVersion, robot } of the product or client the public link shows (usePublicInfo).
 export function getPublicProduct(key) {
   return apiFetch(`/api/public/product${keyQuery(key)}`);
 }

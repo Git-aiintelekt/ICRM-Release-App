@@ -17,6 +17,7 @@ from .docx_parser import JIRA_RE, LABEL_TO_CATEGORY, MAX_BYTES, ParsedDoc, _pars
 from .release_categorizer import categorize
 
 MAX_ROWS = 1000
+NO_VERSION = "No version number was found: add a Version column or type it below."
 
 COLUMNS = {
     "version": ("version", "release", "release version"),
@@ -140,5 +141,5 @@ def parse_csv(data: bytes) -> ParsedDoc:
     if not doc.items:
         doc.warnings.append("No changes were found in the CSV file.")
     if doc.version is None:
-        doc.warnings.append("No version number was found: add a Version column or type it below.")
+        doc.warnings.append(NO_VERSION)
     return doc

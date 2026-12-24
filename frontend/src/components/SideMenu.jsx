@@ -8,6 +8,7 @@ import AccountDetails from './AccountDetails';
 import Icon from './MenuIcon';
 import ProductPicker from './ProductPicker';
 import { HeaderTools } from './SiteHeader';
+import { canOpen } from '../lib/areas';
 
 const LOGO_URL = `${import.meta.env.BASE_URL}favicon.ico`;
 const ROLE_NAMES = { superadmin: 'Super admin', admin: 'Admin', jira: 'Jira viewer' };
@@ -106,7 +107,7 @@ function SideMenu({ pathname }) {
             <button type="button" className="side-menu-product" onClick={() => collapse(false)} title={`${product.label}: click to change the product or client`}>
               {product.name}
             </button>
-            {user.isSuperAdmin && (
+            {canOpen(user, 'products') && (
               <button
                 type="button"
                 className="side-menu-product side-menu-add"
@@ -119,7 +120,7 @@ function SideMenu({ pathname }) {
             )}
           </>
         )}
-        <ProductPicker canAdd={user.isSuperAdmin} />
+        <ProductPicker canAdd={canOpen(user, 'products')} />
         <nav aria-label="Main navigation" style={{ '--rows': items.length + adminLinks.length }}>
           <ul>
             {items.map((item) => {

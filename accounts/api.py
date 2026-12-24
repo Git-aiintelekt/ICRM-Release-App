@@ -10,19 +10,20 @@ from django.core.mail import send_mail
 from django.db import transaction
 from django.db.models import Count, Max
 from django.utils import timezone
-from rest_framework import serializers, status
+from rest_framework import exceptions, serializers, status
 from rest_framework.decorators import api_view, permission_classes, throttle_classes
 from rest_framework.response import Response
 
 from audit import models as audit
 from audit.models import AuditLog
 from audit.service import record
-from config.api import (IsSignedIn, IsSuperAdmin, LoginThrottle, PasswordResetThrottle, RegisterThrottle, bad_request,
+from config.api import (CanOpen, IsSignedIn, IsSuperAdmin, LoginThrottle, PasswordResetThrottle, RegisterThrottle, bad_request,
                         not_found)
 from config.mail import delivery_mode
 
+from . import areas
 from .backends import EmailBackend
-from .models import ROLE_GROUPS, SUPER_ADMIN_GROUP_ID, AppUser, AppUserSecurityGroup, PasswordChangeRequired, role_of
+from .models import ROLE_GROUPS, SUPER_ADMIN_GROUP_ID, AdminAreas, AppUser, AppUserSecurityGroup, PasswordChangeRequired, role_of
 from .tokens import create_reset_token, create_token, read_reset_token, revoke_all_tokens, revoke_token
 
 log = logging.getLogger(__name__)
@@ -34,7 +35,8 @@ def _role_json(user: AppUser) -> dict:
     """isAdmin: works on the release notes (an admin or a super admin)."""
     role = role_of(user.active_groups())
     return {"role": role, "isSuperAdmin": role == "superadmin", "isAdmin": role in ("superadmin", "admin"),
-            "canViewJira": role != "user"}
+            "canViewJira": role != "user",
+            "areas": list({"superadmin": lambda: areas.AREAS, "admin": lambda: user.admin_areas}.get(role, tuple)())}
 
 
 def user_json(user: AppUser) -> dict:
@@ -47,10 +49,17 @@ def user_json(user: AppUser) -> dict:
         # True for a default login until its password is changed: the app shows only the change form.
         "mustChangePassword": user.must_change_password,
         # Left-menu pages an admin turned off for everyone (Settings → Menu).
-        "hiddenMenus": _hidden_menus(),
+        "hiddenMenus": _hidden_menus() + [m for m in _limited_menus(user) if m not in _hidden_menus()],
         # The Release assistant and AI writing help show only once Claude is set up (releases/services/ai_assistant.py).
         "aiEnabled": _ai_enabled(),
     }
+
+
+def _limited_menus(user: AppUser) -> list[str]:
+    """The repository pages, for a person whose every product is limited to some Jira projects (releases/access.py)."""
+    from releases import access
+    allowed = access.for_user(user)
+    return ["/bitbucket", "/commits"] if allowed and all(allowed.values()) else []
 
 
 def _ai_enabled() -> bool:
@@ -284,7 +293,18 @@ def _iso(value):
     return value.isoformat() if value else None
 
 
-def admin_user_json(user: AppUser, stats: dict) -> dict:
+def _access_rows(**lookup) -> dict[int, list[dict]]:
+    """{user id: [{productId, label, projects}]}: the products and clients assigned to each user."""
+    from releases.models import UserProductAccess  # releases imports accounts: imported here, not at the top
+    found: dict[int, list[dict]] = {}
+    for row in UserProductAccess.objects.filter(**lookup).select_related("product__parent"):
+        found.setdefault(row.user_id, []).append(
+            {"productId": row.product_id, "label": row.product.label, "projects": row.projects})
+    return found
+
+
+def admin_user_json(user: AppUser, stats: dict, access: list[dict]) -> dict:
+    """access: what a user or Jira viewer may see; admins and super admins see everything whatever it says."""
     count, last = stats.get(user.id, (0, None))
     return {
         "id": user.id,
@@ -297,6 +317,7 @@ def admin_user_json(user: AppUser, stats: dict) -> dict:
         "lastLoginAt": _iso(user.last_login),
         "jiraViewCount": count,
         "lastJiraViewAt": _iso(last),
+        "access": access,
     }
 
 
@@ -314,20 +335,24 @@ class UpdateUserAccessSerializer(serializers.Serializer):
 
 
 @api_view(["GET"])
-@permission_classes([IsSuperAdmin])
+@permission_classes([CanOpen("users")])
 def list_users(request):
     stats = _jira_view_stats()
-    return Response([admin_user_json(u, stats) for u in AppUser.objects.order_by("username")])
+    access = _access_rows()
+    return Response([admin_user_json(u, stats, access.get(u.id, [])) for u in AppUser.objects.order_by("username")])
 
 
 @api_view(["PATCH"])
-@permission_classes([IsSuperAdmin])
+@permission_classes([CanOpen("users")])
 def update_user(request, user_id):
     body = _valid(UpdateUserAccessSerializer, request)
     user = AppUser.objects.filter(pk=user_id).first()
     if user is None:
         raise not_found("User not found.")
     role, is_enabled = body.get("role"), body.get("is_enabled")
+    # An admin with the Users & access tab manages users and Jira viewers: never admins, nor who becomes one.
+    if not request.user.is_super_admin and (user.is_admin or role in ("superadmin", "admin")):
+        raise exceptions.PermissionDenied("Only a super admin can change an admin, or make someone an admin.")
     removing = (role is not None and role != "superadmin") or is_enabled is False
     if removing and user.is_super_admin and _other_super_admins(user.id) == 0:
         raise bad_request("At least one enabled super admin must remain.")
@@ -338,6 +363,7 @@ def update_user(request, user_id):
     with transaction.atomic():
         if role is not None and user.set_role(role):
             changes.append(f"role: {role}")
+            AdminAreas.objects.filter(user_id=user.id).delete()  # chosen for the old role
         if is_enabled is not None and is_enabled != user.is_active:
             user.is_active = is_enabled
             user.save(update_fields=["is_active"])
@@ -346,4 +372,69 @@ def update_user(request, user_id):
             changes.append("enabled account" if is_enabled else "disabled account")
         if changes:
             record(request, audit.ACCESS_CHANGE, request.user, target=user.username, details=", ".join(changes))
-    return Response(admin_user_json(user, _jira_view_stats()))
+    return Response(admin_user_json(user, _jira_view_stats(), _access_rows(user_id=user.id).get(user.id, [])))
+
+
+class AdminAreasSerializer(serializers.Serializer):
+    areas = serializers.MultipleChoiceField(choices=areas.AREAS, allow_empty=True)
+
+
+@api_view(["PUT"])
+@permission_classes([IsSuperAdmin])
+def update_admin_areas(request, user_id):
+    """{areas: ["dashboard", ...]}: every menu and Settings tab this admin opens; replaces what was chosen."""
+    chosen = _valid(AdminAreasSerializer, request)["areas"]
+    user = AppUser.objects.filter(pk=user_id).first()
+    if user is None:
+        raise not_found("User not found.")
+    if user.role != "admin":
+        raise bad_request("Menus and tabs are chosen for admins only. Super admins have all of them.")
+    listed = [a for a in areas.AREAS if a in chosen]
+    with transaction.atomic():
+        AdminAreas.objects.update_or_create(user_id=user.id, defaults={"areas": ",".join(listed)})
+        record(request, audit.ACCESS_CHANGE, request.user, target=user.username,
+               details=f"menus and tabs: {', '.join(listed) or 'none'}")
+    return Response(admin_user_json(user, _jira_view_stats(), []))
+
+
+class ProductAccessSerializer(serializers.Serializer):
+    product_id = serializers.IntegerField()
+    projects = serializers.ListField(child=serializers.RegexField(r"^[A-Za-z][A-Za-z0-9_]{1,9}$"), required=False,
+                                     default=list, max_length=40)
+
+
+class UserProductsSerializer(serializers.Serializer):
+    products = ProductAccessSerializer(many=True, max_length=500)
+
+    def validate_products(self, value):
+        from releases.models import Product
+        ids = [p["product_id"] for p in value]
+        if len(set(ids)) != len(ids):
+            raise serializers.ValidationError("Each product or client once.")
+        if Product.objects.filter(pk__in=ids).count() != len(ids):
+            raise serializers.ValidationError("A product or client no longer exists. Reload the page.")
+        return value
+
+
+@api_view(["PUT"])
+@permission_classes([CanOpen("users")])
+def update_user_products(request, user_id):
+    """{products: [{productId, projects}]}: everything this user or Jira viewer may see; replaces what was assigned."""
+    from releases.models import UserProductAccess
+    body = _valid(UserProductsSerializer, request)
+    user = AppUser.objects.filter(pk=user_id).first()
+    if user is None:
+        raise not_found("User not found.")
+    if user.is_admin:
+        raise bad_request("Admins and super admins see every product and client. Change the role first.")
+    with transaction.atomic():
+        UserProductAccess.objects.filter(user_id=user.id).delete()
+        UserProductAccess.objects.bulk_create([
+            UserProductAccess(user_id=user.id, product_id=p["product_id"],
+                              jira_projects=",".join(sorted({k.upper() for k in p["projects"]})))
+            for p in body["products"]])
+        access = _access_rows(user_id=user.id).get(user.id, [])
+        shown = "; ".join(a["label"] + (f" ({', '.join(a['projects'])})" if a["projects"] else "") for a in access)
+        record(request, audit.ACCESS_CHANGE, request.user, target=user.username,
+               details=f"may see: {shown or 'nothing'}"[:1000])
+    return Response(admin_user_json(user, _jira_view_stats(), access))

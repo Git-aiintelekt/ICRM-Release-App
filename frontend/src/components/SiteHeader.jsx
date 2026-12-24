@@ -1,19 +1,24 @@
 import { useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { setHeaderActionsPlace } from '../lib/headerActionsPlace';
+import { publicKeyOf } from '../lib/navigation';
+import { versionAnchor } from '../lib/releaseFormat';
 import { Link, navigate } from '../lib/router';
+import { usePublicInfo } from '../lib/usePublicInfo';
 import ProductPicker from './ProductPicker';
+import { canOpen } from '../lib/areas';
 
 const LOGO_URL = `${import.meta.env.BASE_URL}favicon.ico`;
 export const OPEN_ASSISTANT_EVENT = 'assistant:open';
 
-// Search the selected product's release notes from any page, and open the robot assistant.
-export function HeaderTools({ assistant, placeholder = 'Search release notes or Jira ID…' }) {
+// Search the selected product's release notes from any page, and open the robot assistant. home: the page that shows
+// them (the public page's own address there).
+export function HeaderTools({ assistant, home = '/', placeholder = 'Search release notes or Jira ID…' }) {
   const [text, setText] = useState('');
   const search = (event) => {
     event.preventDefault();
     const q = text.trim();
-    navigate(q ? `/?q=${encodeURIComponent(q)}` : '/');
+    navigate(q ? `${home}?q=${encodeURIComponent(q)}` : home);
   };
   return (
     <div className="header-tools">
@@ -53,22 +58,39 @@ function Brand() {
   );
 }
 
+// The public page: whose release notes these are, the latest version, the search and the robot. No sign-in, no menu.
+function PublicHeader({ pathname }) {
+  const info = usePublicInfo(publicKeyOf(pathname));
+  return (
+    <header className="site-header">
+      <div className="site-header-inner site-header-app">
+        <a href={pathname} className="brand">
+          <Brand />
+        </a>
+        {info && (
+          <div className="public-header-info">
+            <strong className="public-header-name">{info.label}</strong>
+            {info.latestVersion && (
+              <a href={`#${versionAnchor(info.latestVersion)}`} className="public-header-latest">
+                Latest {info.latestVersion}
+              </a>
+            )}
+          </div>
+        )}
+        <div className="site-header-spacer" />
+        {info && <HeaderTools assistant={info.robot} home={pathname} placeholder="Search release notes…" />}
+      </div>
+    </header>
+  );
+}
+
 // Signed in, on narrow screens: the row under the menu (TopMenu), with the pickers and the search; it scrolls away with the
-// page (the logo is in the menu, the name in the page footer). Signed out it is the page's header. The public release notes page shows only the brand.
+// page (the logo is in the menu, the name in the page footer). Signed out it is the page's header. The public release notes page has its own (PublicHeader).
 function SiteHeader({ pathname, publicPage, belowMenu }) {
   const { user, checking } = useAuth();
 
   if (publicPage) {
-    return (
-      <header className="site-header">
-        <div className="site-header-inner site-header-app">
-          <a href={pathname} className="brand">
-            <Brand />
-          </a>
-          <div className="site-header-spacer" />
-        </div>
-      </header>
-    );
+    return <PublicHeader pathname={pathname} />;
   }
 
   return (
@@ -79,7 +101,7 @@ function SiteHeader({ pathname, publicPage, belowMenu }) {
             <Brand />
           </Link>
         )}
-        {user && !user.mustChangePassword && <ProductPicker canAdd={user.isSuperAdmin} />}
+        {user && !user.mustChangePassword && <ProductPicker canAdd={canOpen(user, 'products')} />}
 
         <div className="site-header-spacer" />
         {/* The open page's own buttons (HeaderActions). */}

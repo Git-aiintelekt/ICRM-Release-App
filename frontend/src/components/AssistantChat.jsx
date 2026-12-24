@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { useAuth } from "../context/AuthContext";
 import { useProduct } from "../context/ProductContext";
 import { Link } from "../lib/router";
-import { askApp, askAssistant } from "../services/aiService";
+import { publicKeyOf } from "../lib/navigation";
+import { askApp, askAssistant, askPublic } from "../services/aiService";
 
 const START_SUGGESTIONS = [
   "What's new in the latest version?",
@@ -11,6 +12,7 @@ const START_SUGGESTIONS = [
   "Versions",
   "Help",
 ];
+const PUBLIC_SUGGESTIONS = START_SUGGESTIONS.filter((s) => s !== "Open tickets");
 const MOOD_SECONDS = 2;
 const HIDDEN_KEY = "robotHidden"; // this browser only: the person put the robot away (the chat still opens from Ask)
 
@@ -155,8 +157,10 @@ function Robot() {
 // The assistant: a robot stands in the bottom left corner of every signed-in page; click it (or Ask in the header) to chat.
 // Answers come from this app's own data about the selected product or client (releases/services/app_assistant.py),
 // with no AI service. When Claude is set up (user.aiEnabled), questions it doesn't recognise go to Claude.
-function AssistantChat() {
-  const { user } = useAuth();
+// publicPath: on the public page, whoever opens it: only that page's release notes, no Jira and no Claude.
+function AssistantChat({ publicPath = null, publicLabel = null }) {
+  const { user: signedInUser } = useAuth();
+  const user = publicPath ? null : signedInUser;
   const { product } = useProduct();
   const [open, setOpen] = useState(false);
   const [turns, setTurns] = useState([]); // {role, content, links?, suggestions?, ai?, error?}
@@ -177,7 +181,9 @@ function AssistantChat() {
   const endRef = useRef(null);
   const inputRef = useRef(null);
   const moodTimer = useRef(null);
-  const who = product?.label ?? "this product";
+  const who = (publicPath ? publicLabel : product?.label) ?? "this product";
+  // The answers link to the signed-in pages ("/?q=…", "/#icrm-v1090"): the public page is at its own address.
+  const pageLink = (to) => (publicPath ? publicPath + to.replace(/^\//, "") : to);
 
   // A conversation is about one product or client.
   const [seenProduct, setSeenProduct] = useState(product?.id);
@@ -212,7 +218,7 @@ function AssistantChat() {
     setQuestion("");
     setBusy(true);
     try {
-      const reply = await askApp(q);
+      const reply = await (publicPath ? askPublic(q, publicKeyOf(publicPath)) : askApp(q));
       let turn = {
         role: "assistant",
         content: reply.text,
@@ -254,7 +260,9 @@ function AssistantChat() {
   const suggestions = busy
     ? []
     : turns.length === 0
-      ? START_SUGGESTIONS
+      ? publicPath
+        ? PUBLIC_SUGGESTIONS
+        : START_SUGGESTIONS
       : (last?.suggestions ?? []);
 
   return (
@@ -283,7 +291,7 @@ function AssistantChat() {
           <header className="assistant-head">
             <div>
               <strong>Release assistant</strong>
-              <span>Releases, Jira tickets and changes of {who}</span>
+              <span>{publicPath ? "Releases" : "Releases, Jira tickets"} and changes of {who}</span>
             </div>
             {turns.length > 0 && (
               <button
@@ -321,9 +329,15 @@ function AssistantChat() {
               <div className="assistant-welcome">
                 <p>
                   Hi! I&apos;m the Release assistant. Ask me about{" "}
-                  <strong>{who}</strong>: what&apos;s new in a version, open
-                  tickets, a Jira ID like <strong>CT-532</strong>, or compare
-                  two versions.
+                  <strong>{who}</strong>: what&apos;s new in a version,{" "}
+                  {publicPath ? (
+                    "security fixes, a word to look for"
+                  ) : (
+                    <>
+                      open tickets, a Jira ID like <strong>CT-532</strong>
+                    </>
+                  )}
+                  , or compare two versions.
                 </p>
               </div>
             )}
@@ -340,7 +354,7 @@ function AssistantChat() {
                 {turn.links?.length > 0 && (
                   <div className="assistant-links">
                     {turn.links.map((link) => (
-                      <Link key={link.to} to={link.to}>
+                      <Link key={link.to} to={pageLink(link.to)}>
                         {link.label} →
                       </Link>
                     ))}
@@ -381,7 +395,7 @@ function AssistantChat() {
               value={question}
               onChange={(event) => setQuestion(event.target.value)}
               onKeyDown={onKey}
-              placeholder="Ask about releases or a Jira ID…"
+              placeholder={publicPath ? "Ask about releases…" : "Ask about releases or a Jira ID…"}
               maxLength={500}
               aria-label="Your question"
             />
@@ -394,7 +408,7 @@ function AssistantChat() {
             </button>
           </form>
           <p className="assistant-foot">
-            Answers come from this app&apos;s data for {who}.
+            Answers come from {publicPath ? "the release notes of" : "this app's data for"} {who}.
           </p>
         </section>
       )}

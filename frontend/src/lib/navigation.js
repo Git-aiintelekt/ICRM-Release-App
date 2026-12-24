@@ -1,8 +1,9 @@
-// The floating top menu. `show` uses the same rules as the server: super admin (isSuperAdmin), admin or super admin (isAdmin)
-// and everyone with a role (canViewJira).
+import { SETTINGS_TABS, canOpen } from './areas';
+
+// The menu. `show` uses the same rules as the server: everyone with a role reads the Jira and repository pages, and an
+// admin opens what a super admin chose for them.
 const canViewJira = (user) => Boolean(user?.canViewJira);
-const isAdmin = (user) => Boolean(user?.isAdmin);
-const isSuperAdmin = (user) => Boolean(user?.isSuperAdmin);
+const jiraPage = (area) => (user) => canViewJira(user) && (!user.isAdmin || canOpen(user, area));
 
 // The public release notes: read-only, the same for everyone, signed in or not (README: "Public release notes").
 export const PUBLIC_RELEASE_NOTES_PATH = '/public/release-notes';
@@ -17,15 +18,18 @@ export const publicLink = (key) => `${window.location.origin}${PUBLIC_RELEASE_NO
 // canHide: an admin can turn the page off for everyone on Settings → Menu (the server keeps the same list,
 // integrations.models.HIDEABLE_MENUS). Release Notes, the home page, and Settings, where pages are turned back on, stay.
 export const NAV_ITEMS = [
-  { to: '/dashboard', label: 'Dashboard', icon: 'dashboard', show: canViewJira, canHide: true },
+  { to: '/dashboard', label: 'Dashboard', icon: 'dashboard', show: jiraPage('dashboard'), canHide: true },
   { to: '/', label: 'Release Notes', icon: 'releases', show: () => true },
-  { to: '/jira', label: 'Jira Tickets', icon: 'jira', show: canViewJira, canHide: true },
-  { to: '/bitbucket', label: 'Repositories', icon: 'repo', show: canViewJira, canHide: true },
-  { to: '/commits', label: 'Commits & Pull Requests', icon: 'commit', show: canViewJira, canHide: true },
-  { to: '/audit', label: 'Audit Logs', icon: 'audit', show: isSuperAdmin, canHide: true },
-  { to: '/upload', label: 'Import / Export', icon: 'import', show: isAdmin, canHide: true },
-  { to: '/settings', label: 'Settings / Integrations', icon: 'settings', show: isSuperAdmin },
+  { to: '/jira', label: 'Jira Tickets', icon: 'jira', show: jiraPage('jira'), canHide: true },
+  { to: '/bitbucket', label: 'Repositories', icon: 'repo', show: jiraPage('repositories'), canHide: true },
+  { to: '/commits', label: 'Commits & Pull Requests', icon: 'commit', show: jiraPage('commits'), canHide: true },
+  { to: '/audit', label: 'Audit Logs', icon: 'audit', show: (user) => canOpen(user, 'audit'), canHide: true },
+  { to: '/upload', label: 'Import / Export', icon: 'import', show: (user) => canOpen(user, 'import'), canHide: true },
+  { to: '/settings', label: 'Settings / Integrations', icon: 'settings', show: (user) => canOpen(user, ...SETTINGS_TABS) },
 ];
+
+// Whether this person may open the page.
+export const mayOpen = (to) => (user) => NAV_ITEMS.find((item) => item.to === to).show(user);
 
 // Whether an admin turned off the page at this path (or the page it belongs to).
 export const isTurnedOff = (user, pathname) =>
@@ -35,7 +39,7 @@ export const isTurnedOff = (user, pathname) =>
 export const visibleNavItems = (user) => NAV_ITEMS.filter((item) => item.show(user) && !isTurnedOff(user, item.to));
 
 // Where a user starts after signing in: admins on the Dashboard unless it's turned off.
-export const startPage = (user) => (user?.isAdmin && !isTurnedOff(user, '/dashboard') ? '/dashboard' : '/');
+export const startPage = (user) => (user?.isAdmin && mayOpen('/dashboard')(user) && !isTurnedOff(user, '/dashboard') ? '/dashboard' : '/');
 
 // Django pages (full page loads, not React routes), for admins.
 // Hidden for now: set SHOW_ADMIN_LINKS to true to add these to the menu.

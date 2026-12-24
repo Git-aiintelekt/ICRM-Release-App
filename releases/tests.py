@@ -5,7 +5,7 @@ import tempfile
 import zipfile
 from email import message_from_bytes
 from pathlib import Path
-from unittest import mock
+from unittest import enterModuleContext, mock
 from xml.etree import ElementTree
 
 from django.core import mail
@@ -23,6 +23,14 @@ from .services.docx_parser import parse_docx
 from .services.release_json import public_release_json
 
 ADMIN = FakeUser(admin=True)
+HIDDEN = set()  # versions hidden because their release branch was removed (a database table)
+
+
+def setUpModule():
+    enterModuleContext(mock.patch("integrations.scope.hidden_versions", side_effect=lambda product_id: HIDDEN))
+    enterModuleContext(mock.patch("releases.access.for_user", return_value=None))  # no product limits (a table)
+
+
 
 
 def document_xml(data: bytes) -> str:
@@ -102,27 +110,106 @@ class ReleaseEmailTests(SimpleTestCase):
 
     def test_send_attaches_notes_and_audits(self):
         response = self.call(api.email_release, ADMIN, method="post",
-                             data={"to": ["A@x.test", "a@x.test"], "cc": ["a@x.test", "b@x.test"], "message": "FYI"})
+                             data={"to": ["A@x.test", "a@x.test"], "cc": ["a@x.test", "b@x.test"], "message": "FYI", "notes": True})
         self.assertEqual(response.status_code, 200, response.data)
         self.assertEqual(response.data["recipients"], ["a@x.test", "b@x.test"])
         sent = mail.outbox[0]
         self.assertEqual((sent.to, sent.cc), (["a@x.test"], ["b@x.test"]))
         self.assertEqual(sent.subject, "iCRM Release 11.1 - release notes")
-        # The message and the attachment's name: no list of changes, link or sender line.
-        self.assertEqual(sent.body, "FYI\n\nThe release notes are attached as iCRM-release-notes-11.1.docx.\n")
+        self.assertEqual(sent.body, "FYI\n")  # the message only: no list of changes, link, sender or attachment line
         name, content, mimetype = sent.attachments[0]
         self.assertEqual((name, mimetype), ("iCRM-release-notes-11.1.docx", release_docx.MIME_TYPE))
         self.assertIn("Fix login loop", document_xml(content))
         self.assertNotIn("Unfinished draft", document_xml(content) + sent.body)
         self.assertEqual(self.audit.call_args.args[1], "RELEASE_EMAIL")
 
-    def test_an_empty_message_only_names_the_attachment(self):
-        self.call(api.email_release, ADMIN, method="post", data={"to": ["a@x.test"], "message": "  "})
-        self.assertEqual(mail.outbox[0].body, "The release notes are attached as iCRM-release-notes-11.1.docx.\n")
+    def test_preview_shows_the_email_and_sends_nothing(self):
+        data = {"to": ["A@x.test"], "cc": ["a@x.test", "b@x.test"], "message": "FYI", "notes": True}
+        shown = self.call(api.email_preview, ADMIN, method="post", data=data)
+        self.assertEqual(shown.status_code, 200, shown.data)
+        self.assertEqual(mail.outbox, [])
+        self.audit.assert_not_called()
+        self.assertNotIn("Unfinished draft", str(shown.data))
+        self.assertIn("Fix login loop", str(shown.data["document"]["sections"]))
+        self.call(api.email_release, ADMIN, method="post", data=data)  # the same email is then sent
+        sent = mail.outbox[0]
+        self.assertEqual((shown.data["to"], shown.data["cc"], shown.data["subject"], shown.data["from"]),
+                         (sent.to, sent.cc, sent.subject, sent.from_email))
+        self.assertEqual(shown.data["body"], sent.body.strip())
+        self.assertEqual(shown.data["attachment"]["name"], sent.attachments[0][0])
+        self.assertEqual(self.call(api.email_preview, ADMIN, method="post", data={"to": ["nobody"]}).status_code, 400)
+        self.assertEqual(self.call(api.email_preview, VIEWER, method="post", data=data).status_code, 403)
 
-    def test_the_attachment_is_not_named_twice(self):
-        self.call(api.email_release, ADMIN, method="post", data={"to": ["a@x.test"], "message": "See iCRM-release-notes-11.1.docx."})
-        self.assertEqual(mail.outbox[0].body, "See iCRM-release-notes-11.1.docx.\n")
+    def test_a_chosen_logo_is_inside_the_email(self):
+        png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR" + (480).to_bytes(4) + (100).to_bytes(4) + b"rest"
+        with tempfile.TemporaryDirectory() as folder, self.settings(IMAGE_DIR=folder), \
+                mock.patch.object(api.EmailLogo.objects, "filter") as found:
+            name, content_type = api.image_store.save_bytes(png)
+            found.return_value.first.return_value = api.EmailLogo(id=7, name='A "B" logo', file_name=name, content_type=content_type)
+            data = {"to": ["a@x.test"], "message": "Hi <all>\nBye", "logo": 7, "align": "center", "notes": True}
+            shown = self.call(api.email_preview, ADMIN, method="post", data=data)
+            self.assertEqual(shown.data["logo"], {"id": 7, "name": 'A "B" logo', "url": "/api/admin/email-logos/7/image",
+                                                  "width": 240, "height": 50, "align": "center"})
+            self.assertEqual(self.call(api.email_preview, ADMIN, method="post", data={**data, "align": "top"}).status_code, 400)
+            self.assertEqual(self.call(api.email_release, ADMIN, method="post", data=data).status_code, 200)
+            found.return_value.first.return_value = None  # removed meanwhile
+            self.assertEqual(self.call(api.email_release, ADMIN, method="post", data=data).status_code, 400)
+        self.assertEqual(len(mail.outbox), 1)
+        parts = {p.get_content_type(): p for p in message_from_bytes(mail.outbox[0].message().as_bytes()).walk()}
+        html = parts["text/html"].get_payload(decode=True).decode()
+        self.assertIn('src="cid:logo" alt="A &quot;B&quot; logo" width="240" height="50"', html)
+        self.assertIn('<p align="center"', html)
+        self.assertIn("Hi &lt;all&gt;<br>", html)
+        self.assertIn("Hi <all>", parts["text/plain"].get_payload(decode=True).decode())
+        self.assertEqual((parts["image/png"]["Content-ID"], parts["image/png"].get_payload(decode=True)), ("<logo>", png))
+        self.assertIn(release_docx.MIME_TYPE, parts)
+        self.assertIn("logo A", self.audit.call_args.kwargs["details"])
+
+    def test_without_a_logo_the_email_is_plain_text(self):
+        self.assertIsNone(self.call(api.email_preview, ADMIN, method="post", data={"to": ["a@x.test"]}).data["logo"])
+        self.call(api.email_release, ADMIN, method="post", data={"to": ["a@x.test"], "message": "Hi", "logo": None})
+        self.assertEqual(mail.outbox[0].alternatives, [])
+
+    def test_adding_a_logo_checks_the_picture_and_the_role(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        gif = b"GIF89a" + (10).to_bytes(2, "little") * 2
+
+        def add(user, content, name="Citi"):
+            request = self.factory.post("/api/x", {"name": name, "file": SimpleUploadedFile("l.png", content)}, format="multipart")
+            force_authenticate(request, user=user)
+            return api.email_logos(request)
+        with tempfile.TemporaryDirectory() as folder, self.settings(IMAGE_DIR=folder), \
+                mock.patch.object(api.EmailLogo, "objects") as logos:
+            logos.filter.return_value.exists.return_value = False
+            logos.count.return_value = 0
+            logos.all.return_value = []
+            for content in (b"<svg/>", MP4, gif + b"x" * api.MAX_LOGO_BYTES):
+                self.assertEqual(add(ADMIN, content).status_code, 400)
+            self.assertEqual(add(ADMIN, gif, name=" ").status_code, 400)
+            self.assertEqual(add(VIEWER, gif).status_code, 403)
+            logos.create.assert_not_called()
+            self.assertEqual(add(ADMIN, gif).status_code, 201)
+            self.assertEqual(logos.create.call_args.kwargs["content_type"], "image/gif")
+            self.assertEqual(len(list(Path(folder).iterdir())), 1)
+            for user, status in ((None, 401), (VIEWER, 403)):
+                with mock.patch("releases.api._signed_in_user", return_value=user):
+                    self.assertEqual(api.email_logo_image(self.factory.get("/x"), logo_id=1).status_code, status)
+
+    def test_nothing_is_attached_unless_the_sender_attaches_it(self):
+        data = {"to": ["a@x.test"], "message": "Out now"}
+        shown = self.call(api.email_preview, ADMIN, method="post", data=data)
+        self.assertEqual((shown.data["attachment"], shown.data["document"]), (None, None))
+        sent = self.call(api.email_release, ADMIN, method="post", data=data)
+        self.assertIsNone(sent.data["attachment"])
+        self.assertEqual(mail.outbox[0].attachments, [])
+        self.assertIn("without the release notes", self.audit.call_args.kwargs["details"])
+        empty = self.call(api.email_release, ADMIN, method="post", data={"to": ["a@x.test"], "message": " "})
+        self.assertEqual((empty.status_code, len(mail.outbox)), (400, 1))
+
+    def test_an_empty_message_still_sends_the_notes(self):
+        self.call(api.email_release, ADMIN, method="post", data={"to": ["a@x.test"], "message": "  ", "notes": True})
+        self.assertEqual(mail.outbox[0].body.strip(), "")
+        self.assertEqual([a[0] for a in mail.outbox[0].attachments], ["iCRM-release-notes-11.1.docx"])
 
     def multipart(self, data):
         request = self.factory.post("/api/x", data, format="multipart")
@@ -131,7 +218,7 @@ class ReleaseEmailTests(SimpleTestCase):
 
     def test_files_are_attached_after_the_notes(self):
         from django.core.files.uploadedfile import SimpleUploadedFile
-        response = self.multipart({"to": ["a@x.test", "b@x.test"], "message": "See attached",
+        response = self.multipart({"to": ["a@x.test", "b@x.test"], "message": "See attached", "notes": "true",
                                    "files": [SimpleUploadedFile("C:\\fake\\Plan.pdf", b"%PDF-1", "application/pdf"),
                                              SimpleUploadedFile("shot.png", b"png", "image/png")]})
         self.assertEqual(response.status_code, 200, response.data)
@@ -163,14 +250,14 @@ class ReleaseEmailTests(SimpleTestCase):
 
     def test_mail_server_failure_is_reported_not_hidden(self):
         with mock.patch("django.core.mail.EmailMessage.send", side_effect=smtplib.SMTPAuthenticationError(535, b"bad")):
-            response = self.call(api.email_release, ADMIN, method="post", data={"to": ["a@x.test"]})
+            response = self.call(api.email_release, ADMIN, method="post", data={"to": ["a@x.test"], "message": "Hi"})
         self.assertEqual(response.status_code, 502)
         self.assertNotIn("535", response.data["detail"])
         self.assertIn("failed", self.audit.call_args.kwargs["details"])
 
 
 class ApprovalTests(SimpleTestCase):
-    """Changes are drafts until an admin approves them, one by one or all at once."""
+    """Changes are drafts until a super admin approves them, one by one or all at once."""
 
     factory = APIRequestFactory()
 
@@ -207,6 +294,25 @@ class ApprovalTests(SimpleTestCase):
         self.item.save.assert_called_once()
         self.call(api.approve_item, ADMIN, {"approved": False}, item_id=1)
         self.assertIs(self.item.approved, False)
+
+    def test_an_admin_cannot_approve_or_move_back_to_draft(self):
+        admin = FakeUser(admin=True, superadmin=False)
+        for approved in (True, False):
+            self.assertEqual(self.call(api.approve_item, admin, {"approved": approved}, item_id=1).status_code, 403)
+            self.assertEqual(self.call(api.approve_release, admin, {"approved": approved}, release_id=5).status_code, 403)
+        self.item.save.assert_not_called()
+        self.edited.assert_not_called()
+
+    def test_commit_messages_fill_the_width_but_keep_their_own_lines(self):
+        from .services.commit_text import unwrap
+        wrapped = ("Dashboard\n- Counts come from each release branch's commits in Bitbucket now (the same\n"
+                   "  commits Draft from Bitbucket reads), with live Jira status.\n- Short item.\n\nNext part.")
+        self.assertEqual(unwrap(wrapped), "Dashboard\n- Counts come from each release branch's commits in Bitbucket now "
+                         "(the same commits Draft from Bitbucket reads), with live Jira status.\n- Short item.\n\nNext part.")
+        for same in (None, "", "One line", "APIs to change\nAPI\nUse", "x" * 100 + "\nmore",
+                     "Run this on the server first, then check what it says about the tables:\n"
+                     "SELECT id, name FROM release_version WHERE id = 5;\nDone."):
+            self.assertEqual(unwrap(same), same)
 
     def test_all_drafts_are_approved_at_once(self):
         self.assertEqual(self.call(api.approve_release, ADMIN, {"approved": True}, release_id=5).status_code, 200)
@@ -353,6 +459,16 @@ class PublishExistingVersionTests(SimpleTestCase):
         self.versions.objects.create.assert_not_called()
         self.audit.assert_not_called()
 
+    def test_only_a_super_admin_may_replace_a_version_hidden_with_its_branch(self):
+        self.versions.objects.filter.return_value.exists.return_value = True
+        request = self.factory.post("/api/admin/releases", self.BODY, format="json")
+        force_authenticate(request, user=FakeUser(admin=True, superadmin=False))
+        with mock.patch.object(api.scope, "hidden_versions", return_value={"11.1"}):
+            response = api.publish(request)
+        self.assertEqual(response.status_code, 409)
+        self.assertIn("super admin", response.data["detail"])
+        self.versions.objects.filter.return_value.first.assert_not_called()
+
 
 class CsvParserTests(SimpleTestCase):
     def test_reads_the_export_columns(self):
@@ -429,10 +545,38 @@ class PublicReadTests(SimpleTestCase):
     def test_list_is_public_without_jira_numbers(self):
         response = api.public_releases(self.factory.get("/api/public/releases"))
         self.assertEqual(response.status_code, 200)
-        self.assertEqual([item["title"] for item in response.data[0]["items"]], ["Fix login loop", "Bulk <edit>", "Unfinished draft"])
+        self.assertEqual([item["title"] for item in response.data[0]["items"]], ["Fix login loop", "Bulk <edit>"])
         self.assertNotIn("CT-367", str(response.data))
         self.assertNotIn("approved", str(response.data))
         self.assertEqual(RELEASE["items"][0]["jiraId"], "CT-367")  # the signed-in JSON is left as it was
+
+    def ask(self, question):
+        return api.public_assistant_ask(self.factory.post("/api/public/assistant/ask?key=k", {"question": question}, format="json"))
+
+    def test_the_robot_answers_without_jira(self):
+        hidden = mock.patch("releases.api.scope.hidden_menus", return_value=[]).start()
+        mock.patch("releases.services.app_assistant.all_releases_json", return_value=[RELEASE]).start()
+        counts = mock.patch("integrations.api.release_counts").start()
+        with override_settings(PUBLIC_RELEASE_NOTES=False):
+            self.assertEqual(self.ask("latest").status_code, 404)
+        with override_settings(PUBLIC_RELEASE_NOTES=True):
+            for question in ("latest", "bug fixes", "find login", "CT-367", "open tickets", "bugs", "help", "compare 11.1 and 11.1"):
+                body = self.ask(question).data
+                self.assertNotIn("CT-", str(body), question)
+                self.assertNotIn("/jira", str(body), question)
+                self.assertNotIn("Open tickets", str(body), question)
+            self.assertIn("Fix login loop", self.ask("find login").data["text"])
+            counts.assert_not_called()
+            hidden.return_value = ["robot"]
+            self.assertEqual(self.ask("latest").status_code, 404)
+
+    @override_settings(PUBLIC_RELEASE_NOTES=True)
+    def test_the_header_gets_the_name_latest_version_and_robot(self):
+        mock.patch("releases.api.scope.hidden_menus", return_value=["robot"]).start()
+        rows = mock.patch("releases.api.ReleaseVersion.objects.filter").start()
+        rows.return_value.values_list.return_value.first.return_value = "11.1"
+        self.assertEqual(api.public_product(self.factory.get("/api/public/product")).data,
+                         {"label": "iCRM", "latestVersion": "11.1", "robot": False})
 
     @override_settings(PUBLIC_RELEASE_NOTES=True)
     def test_one_version_and_unknown_version(self):
@@ -440,6 +584,9 @@ class PublicReadTests(SimpleTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertNotIn("jiraId", response.data["items"][0])
         response = api.public_release_by_version(self.factory.get("/api/public/releases/version/9"), version="9")
+        self.assertEqual(response.status_code, 404)
+        with mock.patch.object(api.scope, "hidden_versions", return_value={"11.1"}):  # its release branch was removed
+            response = api.public_release_by_version(self.factory.get("/api/public/releases/version/11.1"), version="11.1")
         self.assertEqual(response.status_code, 404)
 
     def test_screenshots_use_the_public_url(self):
@@ -459,21 +606,48 @@ class PublicReadTests(SimpleTestCase):
             api.public_release_image(self.factory.get("/api/public/release-images/1"), 1)
 
     @override_settings(PUBLIC_RELEASE_NOTES=True)
+    def test_a_version_with_drafts_only_is_not_public(self):
+        drafts = {**RELEASE, "items": [{**i, "approved": False} for i in RELEASE["items"]]}
+        self.assertEqual(public_release_json([drafts]), [])
+        with mock.patch("releases.api.one_release_json", return_value=drafts):
+            response = api.public_release_by_version(self.factory.get("/x"), version="11.1")
+        self.assertEqual(response.status_code, 404)
+
+    @override_settings(PUBLIC_RELEASE_NOTES=True)
+    def test_screenshots_of_drafts_are_not_public(self):
+        from django.http import Http404
+        served = mock.patch("releases.api._image_response", return_value="served").start()
+        rows = mock.patch("releases.api.ReleaseImage.objects.filter").start().return_value.select_related.return_value
+        gallery = mock.patch("releases.api.ReleaseItem.objects.filter").start().return_value.exists
+
+        def item(approved, title="Fix"):
+            return mock.Mock(release_item_id=1, release_item=ReleaseItem(title=title, approved=approved))
+        for image, approved_in_version, shown in (
+                (item(True), True, True), (item(False), True, False), (item(True, "Mail a.person@bank.com"), True, False),
+                (mock.Mock(release_item_id=None), True, True), (mock.Mock(release_item_id=None), False, False)):
+            rows.first.return_value, gallery.return_value = image, approved_in_version
+            if shown:
+                self.assertEqual(api.public_release_image(self.factory.get("/x"), 1), "served")
+            else:
+                with self.assertRaises(Http404):
+                    api.public_release_image(self.factory.get("/x"), 1)
+        self.assertEqual(served.call_count, 2)
+
+    @override_settings(PUBLIC_RELEASE_NOTES=True)
     def test_public_screenshot_needs_no_sign_in(self):
         from django.contrib.auth.models import AnonymousUser
         from django.http import Http404
         request = self.factory.get("/api/public/release-images/1")
         request.user = AnonymousUser()
         with mock.patch("releases.api.ReleaseImage.objects.filter") as images, self.assertRaises(Http404):
-            images.return_value.exists.return_value = True
-            images.return_value.first.return_value = None  # reaches the lookup: no 401
+            images.return_value.select_related.return_value.first.return_value = None  # reaches the lookup: no 401
             api.public_release_image(request, 1)
 
     @override_settings(PUBLIC_RELEASE_NOTES=True)
     def test_a_screenshot_of_another_product_is_not_served(self):
         from django.http import Http404
         with mock.patch("releases.api.ReleaseImage.objects.filter") as images, self.assertRaises(Http404):
-            images.return_value.exists.return_value = False
+            images.return_value.select_related.return_value.first.return_value = None
             api.public_release_image(self.factory.get("/api/public/release-images/1?key=abc"), 1)
         images.assert_called_with(pk=1, release_version__product_id=1)
 
@@ -711,6 +885,7 @@ class PublicKeyTests(SimpleTestCase):
         product = FakeProduct()
         product.public_key = "Ab3_-xYz9QwErTy1"
         self.assertNotIn("publicKey", products.product_json(product))
+        self.assertIsNone(products.product_json(product)["parentName"])
         self.assertEqual(products.product_json(product, admin=True)["publicKey"], "Ab3_-xYz9QwErTy1")
 
     def test_product_list_needs_sign_in_and_new_link_needs_admin(self):
@@ -733,6 +908,7 @@ class EmailSettingsTests(SimpleTestCase):
         self.contacts.objects.filter.return_value.__iter__.side_effect = lambda: iter([])  # no saved addresses
         self.templates = mock.patch("releases.api.EmailTemplate").start()
         self.templates.objects.all.return_value = []
+        mock.patch("releases.api._logos_json", return_value=[]).start()
         self.addCleanup(mock.patch.stopall)
 
     def call(self, view, user=ADMIN, *, method="post", data=None, **kwargs):
@@ -913,3 +1089,59 @@ class CutDescriptionTests(SimpleTestCase):
         for description, jira, cut in [(long + "…", "CT-1", True), (long, "CT-1", False), (long + "…", None, False),
                                        ("short…", "CT-1", False), (None, "CT-1", False)]:
             self.assertIs(is_cut(ReleaseItem(description=description, jira_id=jira)), cut)
+
+
+class AssignedProductTests(SimpleTestCase):
+    """Users and Jira viewers see only the products assigned to them, and only the chosen Jira projects of each."""
+    factory = APIRequestFactory()
+    USER = FakeUser()
+
+    def setUp(self):
+        self.allowed = mock.patch("releases.access.for_user", return_value={1: ["CT"]}).start()
+        mock.patch("releases.api.release_sync.sync_in_background").start()
+        self.addCleanup(mock.patch.stopall)
+
+    def get(self, view, **kwargs):
+        request = self.factory.get("/api/x", headers={"X-Product": "2"})
+        force_authenticate(request, user=self.USER)
+        return view(request, **kwargs)
+
+    def test_only_the_projects_changes_are_left(self):
+        from releases import access
+        shared = access.limit_release(RELEASE, ["CT"])
+        self.assertEqual([i["jiraId"] for i in shared["items"]], ["CT-367", "CT-900"])
+        self.assertEqual((shared["description"], shared["highlights"], shared["knownIssues"]), ("", [], []))
+        self.assertEqual(access.limit_release({**RELEASE, "isClient": True}, ["CT"])["highlights"], RELEASE["highlights"])
+        self.assertEqual(access.limit_releases([RELEASE], ["IBP"]), [])
+        self.assertEqual(access.limit_releases([RELEASE], []), [RELEASE])
+
+    def test_a_release_of_another_product_is_not_found(self):
+        with mock.patch("releases.api.one_release_json", return_value=RELEASE):
+            self.assertEqual(len(self.get(api.release_by_id, release_id=5).data["items"]), 2)
+            for allowed in ({2: []}, {}, {1: ["IBP"]}):
+                self.allowed.return_value = allowed
+                self.assertEqual(self.get(api.release_by_id, release_id=5).status_code, 404, allowed)
+
+    def test_another_product_is_refused_and_nothing_assigned_says_so(self):
+        with mock.patch("releases.products.Product.objects") as rows:
+            rows.select_related.return_value.filter.return_value.first.return_value = FakeProduct(2, "IUC")
+            self.assertEqual(self.get(api.list_releases).status_code, 400)
+        self.allowed.return_value = {}
+        response = self.get(api.list_releases)
+        self.assertEqual(response.status_code, 403)
+        self.assertIn("No product or client is assigned", response.data["detail"])
+
+    def test_the_picker_lists_only_assigned_products(self):
+        with mock.patch("releases.products.products", return_value=[FakeProduct(1), FakeProduct(2, "IUC")]):
+            self.assertEqual([p["id"] for p in self.get(api.list_products).data], [1])
+
+    def test_screenshots_follow_the_notes(self):
+        def image(product_id, key, parent=None):
+            item = mock.Mock(jira_id=key) if key else None
+            return mock.Mock(release_item=item, release_item_id=key and 1,
+                             release_version=mock.Mock(product_id=product_id, product=mock.Mock(parent_id=parent)))
+        for found, seen in ((image(1, "CT-1"), True), (image(1, "IBP-1"), False), (image(2, "CT-1"), False),
+                            (image(1, None), False), (image(1, None, parent=9), True), (None, False)):
+            with mock.patch("releases.api.ReleaseImage.objects") as rows:
+                rows.select_related.return_value.filter.return_value.first.return_value = found
+                self.assertEqual(api._may_see_image(self.USER, 1), seen)

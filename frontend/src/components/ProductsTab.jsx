@@ -39,7 +39,7 @@ function PublicLink({ product }) {
   };
   return (
     <div className="public-link">
-      <span className="cell-sub">Public link (no sign-in, no Jira numbers)</span>
+      <span className="cell-sub">Public link (no sign-in, approved changes only, no Jira numbers)</span>
       <code className="public-link-url" title={url}>
         {url}
       </code>

@@ -22,6 +22,9 @@ REMOVED_ISSUE = "REMOVED_ISSUE"
 # A published version whose last linked release branch an admin removed (repository = "<product id>:<version>", value =
 # "<repository>:<branch>"): hidden from every screen, its notes kept, until the branch is added back (release_generator.py).
 HIDDEN_VERSION = "HIDDEN_VERSION"
+# A published version an admin archived (repository = "<product id>:<version>"): hidden from every screen, its notes kept,
+# until it is restored on Settings → Archive versions. Unlike a hidden version, a new publish never replaces it.
+ARCHIVED_VERSION = "ARCHIVED_VERSION"
 # A left-menu page an admin turned off for everyone (value = its path, e.g. "/jira"; repository empty).
 MENU_HIDDEN = "MENU_HIDDEN"
 # A client's own Jira issues, when it shares its product's repository and release branches (repository = the client's
@@ -44,12 +47,13 @@ class IntegrationScope(models.Model):
                                                     (VERSION_START, "Version start date"),
                                                     (REMOVED_ISSUE, "Issue removed from a release"),
                                                     (HIDDEN_VERSION, "Version hidden with its branch"),
+                                                    (ARCHIVED_VERSION, "Archived version"),
                                                     (MENU_HIDDEN, "Menu turned off"),
                                                     (CLIENT_PROJECT, "Client's Jira project"),
                                                     (CLIENT_SOURCE, "Client's Source Client value"),
                                                     (CLIENT_ISSUE, "Client's Jira issue")])
     # Repository slug for a branch, the release version for a start date, "<product id>:<version>" for a removed
-    # issue or a hidden version; empty otherwise.
+    # issue, a hidden or an archived version; empty otherwise.
     repository = models.CharField(max_length=100, blank=True, default="")
     value = models.CharField(max_length=200)
     # No database constraint: app_user is an existing table Django doesn't manage.

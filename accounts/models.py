@@ -11,6 +11,7 @@ from django.contrib.auth.base_user import AbstractBaseUser, BaseUserManager
 from django.db import models, transaction
 from django.db.models import Q
 from django.utils import timezone
+from django.utils.crypto import salted_hmac
 
 from . import areas
 
@@ -132,6 +133,14 @@ class AppUser(AbstractBaseUser):
         if password_changed:
             from .tokens import revoke_all_tokens
             revoke_all_tokens(self.pk)
+
+    def _get_session_auth_hash(self, secret=None):
+        """Django signs a browser session out when this changes. The cutoff is part of it, so "sign out everywhere" and
+        disabling an account end the session cookies too, not only the tokens."""
+        from .tokens import token_cutoff
+        cutoff = token_cutoff(self.pk)
+        value = super()._get_session_auth_hash(secret=secret)
+        return salted_hmac("accounts.AppUser.session", f"{value}:{cutoff}", secret=secret, algorithm="sha256").hexdigest() if cutoff else value
 
     # ---- Django Admin access: super admins (FULLADMIN) only, with every permission ----
 

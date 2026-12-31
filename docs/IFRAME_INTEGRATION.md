@@ -32,7 +32,7 @@ Browsers refuse to show Release Manager in an iframe, on purpose:
 | Setting | Where | What it does |
 |---|---|---|
 | `X_FRAME_OPTIONS = "DENY"` | `config/settings/prod.py` | Blocks every iframe |
-| `"frame-ancestors": [CSP.NONE]` | `config/settings/base.py` | Blocks every iframe, but only when `CSP_ENFORCE=true`. Otherwise it only reports |
+| `"frame-ancestors": [CSP.NONE]` | `config/settings/base.py` | Blocks every iframe, unless `CSP_ENFORCE=false`: then it only reports |
 
 This stops **clickjacking**: another site showing the app invisibly and tricking a signed-in user into clicking its
 buttons. So allow only the host application, never every website.
@@ -88,7 +88,7 @@ def spa(request, path=""):
 ```
 
 - **Keep `X_FRAME_OPTIONS = "DENY"`** in `prod.py`. It still protects the API and Django Admin.
-- `**settings.SECURE_CSP` keeps the other rules when `CSP_ENFORCE=true`.
+- `**settings.SECURE_CSP` keeps the other rules (`CSP_ENFORCE` is on by default).
 - With the list empty, other websites stay blocked.
 - While `CSP_ENFORCE` is off, the browser console may still show a **report-only** message about `frame-ancestors`. It
   blocks nothing.

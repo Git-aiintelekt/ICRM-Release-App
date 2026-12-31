@@ -1,7 +1,6 @@
 import { useEffect } from 'react';
 import { createPortal } from 'react-dom';
-
-const size = (bytes) => (bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`);
+import { formatSize } from '../lib/uploadLimits';
 
 function Pictures({ count }) {
   return count > 0 ? (
@@ -25,10 +24,10 @@ function Lines({ title, lines }) {
 }
 
 // Email / download → Preview email: the email as the server will send it (releases/services/release_email.py preview),
-// the text of the release notes document if it is attached, and the button that sends it. files: the sender's own attachments.
-export default function EmailPreview({ email, files, busy, error, onSend, onClose }) {
+// the text of the release notes document if it is attached, and the button that sends it.
+export default function EmailPreview({ email, busy, error, onSend, onClose }) {
   const { document: doc } = email;
-  const attached = [email.attachment, ...files].filter(Boolean);
+  const attached = [email.attachment, ...email.files].filter(Boolean);
   const people = email.to.length + email.cc.length;
 
   useEffect(() => {
@@ -74,7 +73,7 @@ export default function EmailPreview({ email, files, busy, error, onSend, onClos
                 <dd>
                   {attached.map((file, index) => (
                     <span key={index} className="email-preview-file">
-                      📎 {file.name} <span className="cell-sub">{size(file.size)}</span>
+                      📎 {file.name} <span className="cell-sub">{formatSize(file.size)}</span>
                     </span>
                   ))}
                 </dd>
@@ -88,7 +87,58 @@ export default function EmailPreview({ email, files, busy, error, onSend, onClos
               </div>
             )}
             {email.body || <span className="cell-sub">No message typed.</span>}
+            {email.links.length > 0 && (
+              <div className="email-preview-links">
+                <strong>Images and videos</strong>
+                <ul>
+                  {email.links.map((link) => (
+                    <li key={link.url}>
+                      <a href={link.url} target="_blank" rel="noreferrer">
+                        {link.name}
+                      </a>{' '}
+                      <span className="cell-sub">{formatSize(link.size)}</span>
+                    </li>
+                  ))}
+                </ul>
+                <span className="cell-sub">{email.linksUntil}</span>
+              </div>
+            )}
           </div>
+          {email.links.length > 0 && (
+            <p className="cell-sub">
+              Sent as links, so the email stays small enough to arrive.
+              {email.picturesLinked && ' The screenshots are left out of the Word document for the same reason.'} Anyone who has a
+              link can open that file without signing in.
+            </p>
+          )}
+          {email.linksLocal && (
+            <p className="form-error" role="alert">
+              These links only open on this computer: the server&apos;s APP_BASE_URL setting is still localhost.
+            </p>
+          )}
+          {email.code && (
+            <div className="email-preview-code">
+              <h4>Inside {email.code.name}</h4>
+              {email.code.lines && (
+                <p className="form-error" role="note">
+                  Everyone this email goes to will see source code. {email.code.hidden > 0 && `${email.code.hidden} possible passwords, keys or personal details are hidden in it. `}
+                  The check can miss some: download the document and read it if it goes to a client.
+                </p>
+              )}
+              {email.code.issues.map((issue) => (
+                <details key={issue.key}>
+                  <summary>
+                    {issue.key} · {issue.files.length} {issue.files.length === 1 ? 'file' : 'files'}
+                  </summary>
+                  <ul>
+                    {issue.files.map((path) => (
+                      <li key={path}>{path}</li>
+                    ))}
+                  </ul>
+                </details>
+              ))}
+            </div>
+          )}
           {doc && <h4>Inside {email.attachment.name}</h4>}
           {doc && (
             <div className="email-preview-doc">

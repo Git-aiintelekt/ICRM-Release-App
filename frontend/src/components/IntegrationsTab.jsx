@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import ConnectionSettings from './ConnectionSettings';
+import GitHubAccounts from './GitHubAccounts';
 import { ApiState, HealthPanel } from './IntegrationUI';
 import ScopeSettings from './ScopeSettings';
 import { useAuth } from '../context/AuthContext';
@@ -62,13 +63,16 @@ function IntegrationsTab() {
 
           <HealthPanel status={data} />
 
-          <h3 className="integration-subhead">Jira, Bitbucket and GitHub connection</h3>
+          <h3 className="integration-subhead">Jira and Bitbucket connection</h3>
           <p className="settings-hint">
             Saved on the server, encrypted. A saved key shows masked: the eye shows it after you enter your password. Anything left empty here uses the
             value from the server&apos;s <code>.env</code>, if there is one.
           </p>
           {user?.isSuperAdmin ? (
-            <ConnectionSettings onChange={status.reload} />
+            <>
+              <ConnectionSettings onChange={status.reload} />
+              <GitHubAccounts onChange={status.reload} />
+            </>
           ) : (
             <p className="settings-hint">Only a super admin sees and changes these.</p>
           )}

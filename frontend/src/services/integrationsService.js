@@ -52,6 +52,11 @@ export const getPullRequests = (slug, { state, branch, page = 1, limit = 25 } = 
 export const getCredentials = () => apiFetch(`${BASE}/credentials`);
 // { jiraBaseUrl: '...', jiraApiToken: '...' }: only the settings to change; '' or null removes a saved value.
 export const saveCredentials = (changes) => apiFetch(`${BASE}/credentials`, { method: 'PUT', json: changes });
+// Super admins: GitHub owners with a token of their own: {accounts: [{owner, masked, repositories}]}.
+export const getGitHubAccounts = () => apiFetch(`${BASE}/github-accounts`);
+export const addGitHubAccount = (repository, token) =>
+  apiFetch(`${BASE}/github-accounts`, { method: 'POST', json: { repository, token } });
+export const removeGitHubAccount = (owner) => apiFetch(`${BASE}/github-accounts/${encodeURIComponent(owner)}`, { method: 'DELETE' });
 // One saved key in full: needs the admin's own password; audited.
 export const revealCredential = (name, password) =>
   apiFetch(`${BASE}/credentials/reveal`, { method: 'POST', json: { name, password } });

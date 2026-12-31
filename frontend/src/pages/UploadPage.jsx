@@ -5,6 +5,7 @@ import { useAuth } from '../context/AuthContext';
 import { useProduct } from '../context/ProductContext';
 import { CATEGORIES, CATEGORY_ORDER, SAMPLE_CSV_URL, SAMPLE_DOC_URL, versionAnchor } from '../lib/releaseFormat';
 import { Link, navigate } from '../lib/router';
+import { MAX_PICTURE_MB, formatSize } from '../lib/uploadLimits';
 import AiButton from '../components/AiButton';
 import { writeReleaseSummary } from '../services/aiService';
 import { parseReleaseDocument, publishRelease } from '../services/adminReleaseService';
@@ -38,15 +39,24 @@ const toDraft = (parsed) => ({
 });
 
 const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
-const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+// The pictures of a new version are sent with it in one request, which a web server limits to about 26 MB; as text (base64)
+// they are a third larger.
+const MAX_TOGETHER_MB = 18;
+const picturesProblem = (draft) => {
+  const images = [...draft.images, ...draft.items.flatMap((item) => item.images)];
+  const bytes = images.reduce((n, image) => n + image.dataUrl.length * 0.75, 0);
+  return bytes > MAX_TOGETHER_MB * 1024 * 1024
+    ? `The screenshots are ${formatSize(bytes)} together; up to ${MAX_TOGETHER_MB} MB can be published at once. Remove some, publish, then add them with Edit on Release Notes.`
+    : null;
+};
 
 // A screenshot picked in the review becomes a data: URL, the same form the Word parser returns.
 function readImage(file) {
   if (!IMAGE_TYPES.includes(file.type)) {
     return Promise.reject(new Error('Screenshots must be PNG, JPEG, GIF or WebP.'));
   }
-  if (file.size > MAX_IMAGE_BYTES) {
-    return Promise.reject(new Error('The screenshot is larger than 5 MB.'));
+  if (file.size > MAX_PICTURE_MB * 1024 * 1024) {
+    return Promise.reject(new Error(`${file.name} is ${formatSize(file.size)}: pictures can be up to ${MAX_PICTURE_MB} MB.`));
   }
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -322,7 +332,9 @@ function UploadPage() {
 
   const handlePublish = async (event) => {
     event.preventDefault();
-    setError(null);
+    const problem = picturesProblem(draft);
+    setError(problem);
+    if (problem) return;
     setPublishing(true);
     try {
       const upcoming = draft.status === 'UPCOMING';

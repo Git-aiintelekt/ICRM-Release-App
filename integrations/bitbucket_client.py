@@ -10,8 +10,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 from django.conf import settings
 
-from . import cache, credentials, jira_client, scope
-from .http import BadQuery, NotConfigured, NotFoundUpstream, basic_auth, request_json
+from . import cache, credentials, diffs, jira_client, scope
+from .http import BadQuery, NotConfigured, NotFoundUpstream, basic_auth, once_more, request_json
 from .repo_names import SLUG_RE, is_github, is_valid
 
 SERVICE = "Bitbucket"
@@ -22,6 +22,8 @@ MAX_PAGE_SIZE = 50
 MAX_COMMIT_PAGES = 50
 PARALLEL_PAGES = 8
 RELEASE_BRANCH_PAGES = 10
+MAX_DIFF_BYTES = 3 * 1024 * 1024  # read of one commit's diff
+COMMIT_RE = re.compile(r"^[0-9a-f]{7,64}$")
 
 
 def base_repositories() -> list[str]:
@@ -162,6 +164,12 @@ def _branch(name: str) -> str:
     return name
 
 
+def _commit_hash(value: str) -> str:
+    if not COMMIT_RE.match(value or ""):
+        raise BadQuery("Invalid commit.")
+    return value
+
+
 class BitbucketClient:
     def __init__(self, opener=None):
         if not is_configured():
@@ -290,28 +298,59 @@ class BitbucketClient:
             return names
         return cache.cached(SERVICE, "release-branches", [slug, pattern], fetch)
 
-    def version_commit_messages(self, slug: str, branch: str, previous: str | None) -> dict:
-        """{messages, cut}: the messages of the commits on `branch` that aren't on `previous` (newest first), and
-        whether MAX_COMMIT_PAGES cut the list short. Pages are read PARALLEL_PAGES at a time, messages only."""
+    def _version_pages(self, slug: str, branch: str, previous: str | None, fields: str, read) -> tuple[list, bool]:
+        """read(commit) of every commit on `branch` that isn't on `previous` (newest first), and whether MAX_COMMIT_PAGES
+        cut the list short. Pages are read PARALLEL_PAGES at a time, with only `fields`."""
         params = {"include": _branch(branch), **({"exclude": _branch(previous)} if previous else {}), "pagelen": 100,
-                  "fields": "next,values.message"}
+                  "fields": f"next,{fields}"}
         path = f"{self._repo(slug)}/commits"
 
         def page(number):
-            return self._call(path, {**params, "page": number})
+            return once_more(lambda: self._call(path, {**params, "page": number}))
+
+        items, start = [], 1
+        pool = ThreadPoolExecutor(max_workers=PARALLEL_PAGES)
+        try:
+            while start <= MAX_COMMIT_PAGES:
+                numbers = range(start, min(start + PARALLEL_PAGES, MAX_COMMIT_PAGES + 1))
+                for data in pool.map(page, numbers):
+                    items += [read(c) for c in data.get("values") or []]
+                    if not data.get("next"):
+                        return items, False
+                start += PARALLEL_PAGES
+            return items, True
+        finally:  # pages past the last one were asked for too, and Bitbucket can take until the timeout to answer those
+            pool.shutdown(wait=False, cancel_futures=True)
+
+    def version_commit_messages(self, slug: str, branch: str, previous: str | None) -> dict:
+        """{messages, cut} of the version's commits (_version_pages)."""
+        def fetch():
+            messages, cut = self._version_pages(slug, branch, previous, "values.message", lambda c: c.get("message") or "")
+            return {"messages": messages, "cut": cut}
+        return cache.cached(SERVICE, "version-commits", [slug, branch, previous], fetch)
+
+    def version_commits(self, slug: str, branch: str, previous: str | None) -> dict:
+        """{commits, cut} of the version's commits: commit_json, and merge: whether it merges a branch."""
+        fields = ",".join(f"values.{f}" for f in ("hash", "date", "message", "author.raw", "author.user.display_name",
+                                                  "links.html.href", "parents.hash"))
 
         def fetch():
-            messages, start = [], 1
-            with ThreadPoolExecutor(max_workers=PARALLEL_PAGES) as pool:
-                while start <= MAX_COMMIT_PAGES:
-                    numbers = range(start, min(start + PARALLEL_PAGES, MAX_COMMIT_PAGES + 1))
-                    for data in pool.map(page, numbers):
-                        messages += [c.get("message") or "" for c in data.get("values") or []]
-                        if not data.get("next"):
-                            return {"messages": messages, "cut": False}
-                    start += PARALLEL_PAGES
-            return {"messages": messages, "cut": True}
-        return cache.cached(SERVICE, "version-commits", [slug, params], fetch)
+            commits, cut = self._version_pages(slug, branch, previous, fields, lambda c: {
+                **commit_json(c, slug), "merge": len(c.get("parents") or []) > 1})
+            return {"commits": commits, "cut": cut}
+        return cache.cached(SERVICE, "version-commit-list", [slug, branch, previous], fetch)
+
+    def commit_files(self, slug: str, commit: str) -> dict:
+        """{files, cut}: the files a commit changed, with the lines before and after (diffs.py)."""
+        def fetch():
+            url = f"{settings.BITBUCKET_API_URL}{self._repo(slug)}/diff/{_commit_hash(commit)}"
+            text, cut = once_more(lambda: request_json(SERVICE, "GET", url, auth=_auth(), opener=self.opener,
+                                                       text_limit=MAX_DIFF_BYTES))
+            files = diffs.parse_diff(text)
+            if cut and files:
+                files[-1]["cut"] = True
+            return {"files": files, "cut": cut}
+        return cache.cached(SERVICE, "commit-files", [slug, commit], fetch)
 
     def check(self) -> dict:
         repo = self.repository(own_repositories()[0])

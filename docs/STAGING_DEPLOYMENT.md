@@ -45,7 +45,7 @@ py -3.14 -m venv .venv
 .venv\Scripts\pip install -r requirements.txt
 ```
 
-This installs Django 6.1.1, waitress, whitenoise and the MySQL driver into `.venv` only.
+This installs Django 6.1.4, waitress, whitenoise and the MySQL driver into `.venv` only.
 
 ## Step 3: Settings for staging (`.env`)
 
@@ -59,17 +59,19 @@ notepad .env
 | Setting | Staging value | Why |
 | --- | --- | --- |
 | `DJANGO_SETTINGS_MODULE` | `config.settings.prod` | DEBUG off, secure cookies, secrets required |
-| `DJANGO_SECRET_KEY` | a long random text | Django's own secret |
+| `DJANGO_SECRET_KEY` | a long random text | Django's own secret; it also signs the links to pictures and videos in emails, so changing it ends them |
 | `APP_SECRET_KEY` | a different long random text; **never change it later** | Signs sign-in tokens and encrypts the Jira / Bitbucket tokens saved in the app |
 | `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_HOST`, `DB_PORT` | the staging MySQL | A database name that doesn't exist yet is created in step 5 |
 | `ALLOWED_HOSTS` | `release-notes.staging.example.com` | Host names the app answers to (comma-separated) |
 | `CSRF_TRUSTED_ORIGINS` | `https://release-notes.staging.example.com` | Same, with `https://` |
-| `APP_BASE_URL` | `https://release-notes.staging.example.com` | Links in password-reset emails |
-| `NUM_PROXIES` | `1` | The app sits behind one proxy (IIS / nginx), so rate limits use the real client address |
+| `APP_BASE_URL` | `https://release-notes.staging.example.com` | Links in password-reset emails, and to pictures and videos in release notes emails: people outside must be able to open it |
+| `NUM_PROXIES` | `1` | The app sits behind one proxy (IIS / nginx), so rate limits and the audit log use the real client address. Without it both see only the proxy's |
 | `UPLOAD_DIR` | e.g. `D:/data/release-manager` | Screenshots and videos; keep it outside the code folder and back it up |
 | `EMAIL_MODE` | `smtp` | Plus `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURITY`, `SMTP_USER`, `SMTP_PASSWORD`, `MAIL_FROM` |
+| `EMAIL_LINK_DAYS` | Leave out (90) | Days that links to pictures and videos in emails work, without sign-in |
 | `PUBLIC_RELEASE_NOTES` | `true` only if customers should open public links | Off by default |
 | `RELEASE_BRANCH_SYNC` | Leave out (on), or `false` | On: published releases add the Jira issues committed to their release branch later, by themselves, and they show publicly too |
+| `AUTO_SYNC_MINUTES` | Leave out (60), or a number; `0` = off | Every hour the app checks the release branches and Jira by itself, and adds new issues as drafts |
 | `SECURE_SSL_REDIRECT`, `SECURE_HSTS_SECONDS` | `true`, `31536000` | Only once the site works over https |
 | `JIRA_*`, `BITBUCKET_*`, `GITHUB_TOKEN` | leave empty, or fill in | Can be entered in the app instead (step 9) |
 
@@ -97,8 +99,10 @@ UPLOAD_DIR=D:/data/release-manager
   account can read and write it.
 - Restart the app after changing `.env`; settings are read at start.
 - Deleting a screenshot, change or version also deletes its files.
+- Pictures and videos added to a release notes email are kept in `<UPLOAD_DIR>\email-files\`, because the email may link
+  to them. The app deletes them itself once their links have ended (`EMAIL_LINK_DAYS`), when the next one is uploaded.
 
-**Space:** screenshots are checked to be at most 5 MB, videos at most 25 MB. These are rough estimates; real sizes
+**Space:** screenshots are checked to be at most 10 MB, videos at most 25 MB. These are rough estimates; real sizes
 depend on what people upload.
 
 | Kind | Typical size | 1,000 of them |
@@ -119,6 +123,7 @@ database stores only file names, so nothing in it changes.
 
 ```powershell
 robocopy <old UPLOAD_DIR>\release-images D:\data\release-manager\release-images /E
+robocopy <old UPLOAD_DIR>\email-files D:\data\release-manager\email-files /E
 ```
 
 ## Step 4: Build the web pages
@@ -198,6 +203,7 @@ There is no SQL file to import: `setup` builds everything (`accounts/management/
 | `releases` 0010 | New table `release_user_access`: the products and clients each user sees |
 | `accounts` 0004 | New table `admin_areas`: the menus and Settings tabs chosen for each admin; existing tables are not changed |
 | `releases` 0011 | New table `release_email_logo` (logos for emails; the files are in `UPLOAD_DIR`); existing tables are not changed |
+| `integrations` 0010 | Archived versions, as rows of `integration_scope`; no table is changed |
 
 4. **Mark Latest** for each product (nothing to do on an empty database), then **create the default admin** when there
    are no users.
@@ -235,7 +241,7 @@ The app runs under **waitress**, listening only on the local address. Never use 
 **Test it by hand first:**
 
 ```powershell
-.venv\Scripts\waitress-serve --listen=127.0.0.1:8000 config.wsgi:application
+.venv\Scripts\waitress-serve --listen=127.0.0.1:8000 --max-request-body-size=62914560 config.wsgi:application
 ```
 
 In a second window, `curl http://127.0.0.1:8000/api/health` must answer `{"status":"ok","database":"ok"}`. Stop it with
@@ -244,7 +250,7 @@ In a second window, `curl http://127.0.0.1:8000/api/health` must answer `{"statu
 **Then install it as a service.** Example with NSSM (any service wrapper works the same way):
 
 ```powershell
-nssm install ReleaseManager D:\apps\ICRM-Release-App\.venv\Scripts\waitress-serve.exe "--listen=127.0.0.1:8000 --threads=8 config.wsgi:application"
+nssm install ReleaseManager D:\apps\ICRM-Release-App\.venv\Scripts\waitress-serve.exe "--listen=127.0.0.1:8000 --threads=8 --max-request-body-size=62914560 config.wsgi:application"
 nssm set ReleaseManager AppDirectory D:\apps\ICRM-Release-App
 nssm set ReleaseManager AppStdout D:\logs\release-manager\app.log
 nssm set ReleaseManager AppStderr D:\logs\release-manager\app.log
@@ -312,8 +318,8 @@ Do this once, together with the release manager, at `https://<host name>`.
    `admin@aiintelekt.com` / `admin`; do the next steps as the super admin. The app asks for a new password (at
    least 8 characters) before anything else works.
 2. **Connect Jira and Bitbucket** (if not set in `.env`): **Settings / Integrations → Integrations → Jira and Bitbucket
-   connection**. Enter the Jira site URL, email and API token, and the Bitbucket workspace, email and API token (and,
-   for GitHub repositories, the GitHub token), then **Save** and **Refresh and test connections**. Tokens are stored
+   connection**. Enter the Jira site URL, email and API token, and the Bitbucket workspace, email and API token, then
+   **Save**. For GitHub repositories, connect each GitHub owner under **GitHub accounts** below it. Then **Refresh and test connections**. Tokens are stored
    encrypted and shown masked; the eye shows one in full only after the admin re-enters their password (audited).
 3. **Set up products and clients:** **Settings → Products**. C360, IUC and Sales Audit exist already; add each IUC client
    and link its repository (a Bitbucket slug, or a GitHub `owner/name`).
@@ -336,7 +342,7 @@ Do this once, together with the release manager, at `https://<host name>`.
 | App is up | `curl http://127.0.0.1:8000/api/health` on the server | `{"status":"ok","database":"ok"}` (503 = database unreachable) |
 | Through the proxy | Open `https://<host name>/api/health` | the same, over https |
 | Configuration | `.venv\Scripts\python manage.py check --deploy` | no errors (warnings about HSTS are expected until step 3's https settings are on) |
-| Migrations | `.venv\Scripts\python manage.py showmigrations releases integrations` | `[X]` on every line (releases up to 0011, integrations up to 0009) |
+| Migrations | `.venv\Scripts\python manage.py showmigrations releases integrations` | `[X]` on every line (releases up to 0011, integrations up to 0010) |
 | Sign-in | Sign in with the new admin password | Dashboard opens |
 | Integrations | Settings → Integrations → Refresh and test connections | Jira and Bitbucket **Connected** |
 | Robot assistant | Click the robot (or **✦ Ask**) → "Open tickets" | The latest release's Jira counts and open tickets |
@@ -344,6 +350,7 @@ Do this once, together with the release manager, at `https://<host name>`.
 | Products | Header → Product dropdown | C360, IUC, Sales Audit (and the clients added) |
 | Public link (if switched on) | Settings → Products → Copy, open in a private window | Release notes without Jira numbers, no sign-in |
 | Uploads | Publish a test version with a screenshot, then delete it | Screenshot shows; file appears in `UPLOAD_DIR\release-images` |
+| Links in emails | Email / download on an approved release: attach a short video, **Preview email**, open its link in a private window | The video plays without signing in, and the link starts with `https://<host name>` |
 
 ## Every later deployment
 
@@ -397,6 +404,7 @@ has no `<` either, so the restore below uses `source`.
 | `setup` says it can't connect to MySQL | Wrong `DB_*`, or the user can't create databases | Fix `.env`, or create the empty database and grant the user rights on it |
 | A migration fails with "Unknown table 'check_constraints'" | A Django schema change MySQL 5.5 can't run | Report it to the developers; restore the backup if the run stopped halfway |
 | Video upload fails | Proxy body limit below 26 MB | `client_max_body_size 26m` (nginx); IIS default is enough |
+| A picture or video link in an email doesn't open | `APP_BASE_URL` wrong or not reachable from outside, the link is older than `EMAIL_LINK_DAYS`, its change is no longer approved, or `DJANGO_SECRET_KEY` changed | Fix the setting and restart, then send the email again |
 | Jira / Bitbucket "not configured" | No tokens yet | Step 9, item 2 |
 | Saved Jira / Bitbucket tokens stopped working | `APP_SECRET_KEY` changed | Enter the tokens again in Settings → Integrations |
 | Emails don't arrive | `EMAIL_MODE` not `smtp`, or SMTP refused | `manage.py send_test_email you@aiintelekt.com` shows the reason |

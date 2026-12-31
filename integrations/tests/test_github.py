@@ -1,7 +1,11 @@
 """GitHub (MOCKED responses): repositories next to Bitbucket ones, branches, commits, pull requests, release branches."""
+from unittest import mock
+
 from django.test import override_settings
 
 from integrations import api, release_generator, repos
+from integrations.github_client import GitHubClient
+from integrations.http import IntegrationError
 from integrations.repo_names import is_valid
 
 from .base import IntegrationTestCase
@@ -166,6 +170,70 @@ class GitHubTests(IntegrationTestCase):
         response = self.call(api.bitbucket_commits, VIEWER, slug=NAME)
         self.assertEqual(response.status_code, 503)
         self.assertIn("GITHUB_TOKEN", response.data["detail"])
+
+    def test_each_owner_is_read_with_its_own_token(self):
+        self.saved_credentials["@other"] = "gh-other-token-000000"
+        http = github_and_jira()
+        http.on("GET", "/repos/Other/app/commits", [])
+        http.on("GET", REPO + "/commits", [])
+        http.on("POST", "/graphql", {"data": {"repository": {"refs": {"nodes": []}}}})
+        self.serve(http)
+        with override_settings(BITBUCKET_REPOSITORIES=[NAME, "Other/app"]):
+            for name in (NAME, "Other/app"):
+                self.assertEqual(self.call(api.bitbucket_commits, VIEWER, slug=name).status_code, 200)
+                self.assertEqual(self.call(api.bitbucket_branches, VIEWER, slug=name).status_code, 200)
+        used = {(c["path"], (c["body"] or {}).get("variables", {}).get("owner")): c["auth"] for c in http.calls}
+        self.assertEqual(used[(REPO + "/commits", None)], f"Bearer {TOKEN}")
+        self.assertEqual(used[("/repos/Other/app/commits", None)], "Bearer gh-other-token-000000")
+        self.assertEqual(used[("/graphql", "acme")], f"Bearer {TOKEN}")
+        self.assertEqual(used[("/graphql", "Other")], "Bearer gh-other-token-000000")
+
+    @override_settings(GITHUB_TOKEN="")
+    def test_an_owner_without_any_token_is_named(self):
+        self.saved_credentials["@other"] = "gh-other-token-000000"
+        self.serve(FakeHttp())
+        response = self.call(api.bitbucket_commits, VIEWER, slug=NAME)
+        self.assertEqual(response.status_code, 503)
+        self.assertIn("not connected for acme", response.data["detail"])
+
+    def test_an_account_is_connected_only_with_a_token_that_works(self):
+        save = mock.patch("integrations.credentials.save", side_effect=lambda changes, user: self.saved_credentials.update(changes)).start()
+        body = {"repository": "https://github.com/Other/app.git", "token": "gh-other-token-000000"}
+        connect = lambda user=ADMIN, **extra: self.call(api.github_accounts, user, method="post", data={**body, **extra})
+        self.assertEqual(connect(VIEWER).status_code, 403)
+        self.assertEqual(connect(repository="https://github.com/Other").status_code, 400)
+        http = FakeHttp().on("GET", "/repos/Other/app", (404, {"message": "Not Found"}))
+        self.serve(http)
+        self.assertIn("can't see Other/app", connect().data["detail"])
+        http = FakeHttp().on("GET", "/repos/Other/app", {"full_name": "Other/app"}).on("GET", "/repos/Other/app/branches", [])
+        http.on("GET", "/repos/Other/app/commits", (409, {"message": "Git Repository is empty."}))
+        http.on("GET", "/repos/Other/app/pulls", (403, {"message": "no"}))
+        self.serve(http)
+        self.assertIn("Pull requests: Read-only", connect().data["detail"])
+        save.assert_not_called()
+        http.routes.pop()
+        http.on("GET", "/repos/Other/app/pulls", [])
+        response = connect()
+        self.assertEqual((response.status_code, response.data["repository"]), (200, "Other/app"))
+        self.assertEqual(response.data["accounts"], [
+            {"name": "GITHUB_TOKEN", "owner": "acme", "source": "env", "masked": self.call(api.credentials_settings, ADMIN).data["fields"][7]["masked"],
+             "repositories": [NAME]},
+            {"name": "@other", "owner": "other", "source": "app", "masked": "••••••••0000", "repositories": []}])
+        self.assertNotIn(TOKEN, str(response.data))
+        self.assertEqual({c["auth"] for c in http.calls}, {"Bearer gh-other-token-000000"})
+        self.assertNotIn("gh-other-token", str(self.audit.call_args) + str(response.data))
+        self.assertEqual(self.call(api.github_account_remove, VIEWER, method="delete", owner="Other").status_code, 403)
+        self.assertEqual(self.call(api.github_account_remove, ADMIN, method="delete", owner="Other").data["accounts"][1:], [])
+        self.assertEqual(self.call(api.github_account_remove, ADMIN, method="delete", owner="Other").status_code, 404)
+
+    def test_the_connection_test_names_the_account_that_fails(self):
+        self.saved_credentials["@other"] = "gh-other-token-000000"
+        http = github_and_jira()
+        http.on("GET", "/user", lambda call: {"login": "bot"} if TOKEN in call["auth"] else (401, {"message": "Bad credentials"}))
+        http.routes = [r for r in http.routes if r[1].pattern != "/user$" or callable(r[2])]
+        self.serve(http)
+        with self.assertRaisesMessage(IntegrationError, "other: GitHub rejected the credentials"):
+            GitHubClient().check()
 
     def test_token_never_reaches_a_response(self):
         http = github_and_jira()

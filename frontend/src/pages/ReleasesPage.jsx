@@ -233,7 +233,7 @@ function ReleasesPage({ publicView = false }) {
   const [error, setError] = useState(null);
   const [query, setQuery] = useState(() => new URLSearchParams(window.location.search).get('q') ?? '');
   const { search: urlSearch } = useLocation();
-  // The header's search box sends ?q=...: follow it while this page stays open (state adjusted during render).
+  // The search box of the other pages sends ?q=...: follow it while this page stays open (state adjusted during render).
   const [seenSearch, setSeenSearch] = useState(urlSearch);
   if (urlSearch !== seenSearch) {
     setSeenSearch(urlSearch);
@@ -245,7 +245,7 @@ function ReleasesPage({ publicView = false }) {
   const panelKey = `releases-${publicView ? 'public-' : ''}`;
   const [versionsOpen, toggleVersions] = usePanel(`${panelKey}versions-open`, publicView);
   const [glanceOpen, toggleGlance] = usePanel(`${panelKey}glance-open`, publicView);
-  // The top section with the search and filters. Closing it closes the side panels it opens too. The public page starts
+  // The top section with the filters (the search is beside its name). Closing it closes the side panels it opens too. The public page starts
   // with it open.
   const intro = usePanel(`page-intro-${publicView ? 'public-' : ''}Release notes-open`, publicView);
   const showVersions = intro[0] && versionsOpen;
@@ -327,6 +327,18 @@ function ReleasesPage({ publicView = false }) {
     return counts;
   }, [releases]);
 
+  // At the right end of the page's name, in view whether the top section is open or closed.
+  const searchBox = hasReleases && (
+    <input
+      type="search"
+      className="input search-input"
+      autoComplete="off"
+      placeholder={publicView ? 'Search changes…' : 'Search changes or Jira ID…'}
+      aria-label="Search release notes"
+      value={query}
+      onChange={(event) => setQuery(event.target.value)}
+    />
+  );
   const tools = hasReleases && (
     <div className="releases-toolbar">
       <PanelToggle panel="versions" open={showVersions} onToggle={toggleVersions}>
@@ -335,15 +347,6 @@ function ReleasesPage({ publicView = false }) {
       <PanelToggle panel="glance" open={showGlance} onToggle={toggleGlance}>
         At a glance
       </PanelToggle>
-      <input
-        type="search"
-        className="input search-input"
-        autoComplete="off"
-        placeholder={publicView ? 'Search changes…' : 'Search changes or Jira ID…'}
-        aria-label="Search release notes"
-        value={query}
-        onChange={(event) => setQuery(event.target.value)}
-      />
       <div className="filter-chips" role="group" aria-label="Filter by type">
         {['ALL', ...CATEGORY_ORDER].map((key) => (
           <button
@@ -368,6 +371,7 @@ function ReleasesPage({ publicView = false }) {
       <PageIntro
         title="Release notes"
         panel={intro}
+        end={searchBox}
         aside={
           !intro[0] &&
           filtering && (
@@ -473,6 +477,7 @@ function ReleasesPage({ publicView = false }) {
                 canEdit={Boolean(user?.isAdmin)}
                 canApprove={Boolean(user?.isSuperAdmin)}
                 canDelete={Boolean(user?.isSuperAdmin)}
+                canArchive={canOpen(user, 'integrations')}
                 onChange={(updated) => {
                   const before = releases.find((r) => r.id === updated.id);
                   setReleases((current) => current.map((r) => (r.id === updated.id ? updated : r)));

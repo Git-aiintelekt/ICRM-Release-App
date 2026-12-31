@@ -3,7 +3,8 @@
 The GitHub twin of bitbucket_client.BitbucketClient: the same methods give the same shapes, so every screen, the
 release notes drafted from release branches and the dashboard counts work for a GitHub repository too (repos.py picks
 the client by the repository's name). A GitHub repository is "owner/name" (repo_names.py) and must be in the app's
-repository list like a Bitbucket one. The account is one token (GITHUB_TOKEN): a fine-grained personal access token
+repository list like a Bitbucket one. The account is a token: GITHUB_TOKEN, or the one saved for
+the repository's owner (credentials.github_token). It is a fine-grained personal access token
 with read access to Contents, Metadata and Pull requests of those repositories, or a classic token with "repo".
 
 Jira keys are taken from commit messages and pull request titles exactly as for Bitbucket.
@@ -20,9 +21,9 @@ from concurrent.futures import ThreadPoolExecutor
 
 from django.conf import settings
 
-from . import cache, credentials
-from .bitbucket_client import BRANCH_RE, PR_STATES, _branch, _merges_out_of, extract_jira_keys, repositories
-from .http import BadQuery, IntegrationError, NotConfigured, NotFoundUpstream, request_json
+from . import cache, credentials, diffs
+from .bitbucket_client import BRANCH_RE, PR_STATES, _branch, _commit_hash, _merges_out_of, extract_jira_keys, repositories
+from .http import AuthFailed, BadQuery, IntegrationError, NotConfigured, NotFoundUpstream, once_more, request_json
 from .repo_names import GITHUB_REPO_RE, is_github
 
 SERVICE = "GitHub"
@@ -30,6 +31,7 @@ PAGE_SIZE = 100
 MAX_PAGE_SIZE = 50                # a screen's page
 BRANCH_PAGES = 10                 # every branch name of a repository: at most 1,000
 MAX_COMMIT_PAGES = 50             # one branch's commits for a version or a merged listing: at most 5,000
+COMMIT_FILES = 300                # files GitHub lists for one commit
 LISTING_PAGES = 3                 # one branch's commits when several are listed together: the newest 300 each
 
 
@@ -38,7 +40,7 @@ def own_repositories(product=None) -> list[str]:
 
 
 def is_configured() -> bool:
-    return bool(credentials.get("GITHUB_TOKEN"))
+    return bool(credentials.get("GITHUB_TOKEN") or credentials.github_accounts())
 
 
 def missing_settings() -> list[str]:
@@ -114,22 +116,29 @@ def _newest_first(commits: list[dict]) -> list[dict]:
 
 
 class GitHubClient:
-    def __init__(self, opener=None):
-        if not is_configured():
+    def __init__(self, opener=None, token=None):
+        """token: use this one for everything (to try it before it is saved)."""
+        self.token = token
+        if not token and not is_configured():
             raise NotConfigured("GitHub is not configured. Missing: GITHUB_TOKEN (Settings → Integrations).")
         self.opener = opener
 
     # ---- HTTP ----
 
-    def _auth(self) -> str:
-        return f"Bearer {credentials.get('GITHUB_TOKEN')}"
+    def _auth(self, owner: str | None = None) -> str:
+        token = self.token or credentials.github_token(owner)
+        if not token:
+            raise NotConfigured(f"GitHub is not connected for {owner}: add its token on Settings → Integrations → GitHub accounts.")
+        return f"Bearer {token}"
 
-    def _call(self, path, params=None):
-        return request_json(SERVICE, "GET", f"{settings.GITHUB_API_URL}{path}", auth=self._auth(), params=params,
+    def _call(self, path, params=None, owner=None):
+        if path.startswith("/repos/"):  # the token of the repository's owner
+            owner = urllib.parse.unquote(path.split("/")[2])
+        return request_json(SERVICE, "GET", f"{settings.GITHUB_API_URL}{path}", auth=self._auth(owner), params=params,
                             opener=self.opener)
 
     def _graphql(self, query: str, variables: dict) -> dict:
-        data = request_json(SERVICE, "POST", _graphql_url(), auth=self._auth(),
+        data = request_json(SERVICE, "POST", _graphql_url(), auth=self._auth(variables["owner"]),
                             body={"query": query, "variables": variables}, opener=self.opener) or {}
         if data.get("errors"):
             message = "; ".join(str(e.get("message")) for e in data["errors"] if isinstance(e, dict))[:400]
@@ -362,6 +371,19 @@ class GitHubClient:
                                          MAX_COMMIT_PAGES)
         return {"messages": [(c.get("commit") or {}).get("message") or "" for c in raw], "cut": cut}
 
+    def version_commits(self, name: str, branch: str, previous: str | None) -> dict:
+        """As BitbucketClient.version_commits."""
+        raw, cut = self._version_commits(name, _branch(branch), [_branch(previous)] if previous else [], MAX_COMMIT_PAGES)
+        return {"commits": [{**commit_json(c, name), "merge": len(c.get("parents") or []) > 1} for c in raw], "cut": cut}
+
+    def commit_files(self, name: str, commit: str) -> dict:
+        """As BitbucketClient.commit_files. GitHub gives a commit's first 300 files."""
+        def fetch():
+            data = once_more(lambda: self._call(f"{self._repo(name)}/commits/{_commit_hash(commit)}")) or {}
+            files = data.get("files") or []
+            return {"files": [diffs.from_github(f) for f in files], "cut": len(files) >= COMMIT_FILES}
+        return cache.cached(SERVICE, "commit-files", [name, commit], fetch)
+
     # ---- pull requests ----
 
     def pull_requests(self, name: str, *, state=None, branches=(), page=1, limit=25) -> dict:
@@ -398,10 +420,43 @@ class GitHubClient:
             return every
         return _page(cache.cached(SERVICE, "pullrequests", [name, api_state, bases, state], fetch), page, limit)
 
+    def try_repository(self, name: str) -> str:
+        """Read everything the app reads of a repository once; its full name. Raises IntegrationError with what is missing."""
+        try:
+            full_name = (self._call(self._path(name)) or {}).get("full_name") or name
+        except NotFoundUpstream as exc:
+            raise NotFoundUpstream(f"This token can't see {name}. Check the address, that the token's resource owner is "
+                                   f"{self._split(name)[0]} and includes this repository, and that the owner has approved the token.") from exc
+        for part, permission in (("branches", "Contents"), ("commits", "Contents"), ("pulls", "Pull requests")):
+            try:
+                self._call(f"{self._path(name)}/{part}", {"per_page": 1})
+            except (AuthFailed, NotFoundUpstream) as exc:
+                raise AuthFailed(f"The token sees {name} but can't read its {part}: give it the repository permission "
+                                 f"“{permission}: Read-only”.") from exc
+            except IntegrationError as exc:
+                if exc.upstream_status != 409:  # 409: a repository without commits yet
+                    raise
+        return full_name
+
     def check(self) -> dict:
-        user = self._call("/user") or {}
-        names = own_repositories()
-        body = {"account": user.get("login")}
+        """Every token: the accounts they belong to, and one repository read with each owner's own token."""
+        names, owners = own_repositories(), credentials.github_accounts()
+        tokens = ([None] if credentials.get("GITHUB_TOKEN") else []) + owners
+        logins, failed = [], []
+        for owner in tokens:
+            try:
+                login = (self._call("/user", owner=owner) or {}).get("login")
+                mine = [n for n in names if (n.split("/")[0].lower() == owner if owner else n.split("/")[0].lower() not in owners)]
+                if mine:
+                    self.repository(mine[0])
+                logins.append(login if owner in (None, (login or "").lower()) else f"{login} for {owner}")
+            except IntegrationError as exc:
+                if len(tokens) == 1:
+                    raise
+                failed.append(f"{owner or 'GitHub token'}: {exc}")
+        if failed:
+            raise IntegrationError(" ".join(failed))
+        body = {"account": ", ".join(filter(None, logins)) or None}
         if names:
             body["repository"] = self.repository(names[0])["fullName"]
         return body

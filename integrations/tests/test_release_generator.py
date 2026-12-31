@@ -28,6 +28,14 @@ class BranchNameTests(IntegrationTestCase):
         self.assertEqual(g.parse_branch("icrm_release_10_8_01082025")["version"], "10.8")
         self.assertIsNone(g.parse_branch("icrm_release_10_9_0_99999999")["date"])
 
+    def test_any_project_name_under_release(self):
+        for name in ("release/cstore_release_1_0_0_30122026", "release/sales-audit_release_1_0_0_30122026"):
+            b = g.parse_branch(name)
+            self.assertEqual((b["branch"], b["version"], b["date"], b["release"]), (name, "1.0.0", date(2026, 12, 30), True))
+        for name in ("test_release_10_1_06072023", "release/citi_icrm_release_10_9_0_18122025", "release/_release_1_0_30122026"):
+            self.assertIsNone(g.parse_branch(name), name)
+        self.assertEqual(g.guess_branch("hotfix/cstore_release_1_2_30122026_fix")["version"], "1.2")
+
     def test_copies_and_other_branches_are_not_versions(self):
         for name in ("icrm_release_10_9_0_18122025_bkp", "citi_icrm_release_10_9_0_18122025_jan826",
                      "hotfix/pb_icrm_release_10_7_27022025", "dev_release_18072023", "release/other"):
@@ -79,6 +87,17 @@ class VersionsTests(IntegrationTestCase):
         self.hidden_versions = {"10.9.0"}
         found = g.versions(self.product)[0]
         self.assertEqual((found["published"], found["hidden"]), (False, True))
+
+    def test_an_archived_version_stays_published_so_it_is_not_replaced(self):
+        self.archived_versions = {"10.9.0"}
+        found = g.versions(self.product)[0]
+        self.assertEqual((found["published"], found["hidden"]), (True, False))
+
+    def test_an_archived_version_leaves_the_dashboard_and_the_sync(self):
+        linked = {"icrm-b2b-master": ["release/icrm_release_10_9_0_18122025"]}
+        self.assertEqual([v["version"] for v in g.published_branches(self.product, linked)], ["10.9.0"])
+        self.archived_versions = {"10.9.0"}
+        self.assertEqual(g.published_branches(self.product, linked), [])
 
     def test_draft_lists_jira_issues_from_the_version_commits(self):
         commits = mock.patch("integrations.release_generator._commits", return_value=(

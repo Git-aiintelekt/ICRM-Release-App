@@ -69,6 +69,7 @@ GROUPS = [
     ("Email", [
         ("EMAIL_MODE", "smtp sends emails; file only saves them on the server; console prints them.", None),
         ("MAIL_FROM", "The sender of the emails.", lambda: settings.DEFAULT_FROM_EMAIL),
+        ("EMAIL_LINK_DAYS", "How many days links to pictures and videos in emails work.", None),
         ("SMTP_HOST", "The mail server (EMAIL_MODE smtp).", lambda: os.environ.get("SMTP_HOST", "")),
     ]),
     ("Assistant and AI", [

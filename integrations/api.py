@@ -18,6 +18,7 @@ import functools
 import re
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime
+from urllib.parse import urlsplit
 
 from django.conf import settings
 from django.db import transaction
@@ -189,6 +190,7 @@ def clear_cache(request):
 
 @api_view(["POST"])
 @permission_classes([IsAdmin])
+@throttle_classes([CacheClearThrottle])
 def refresh(request):
     """Drop cached responses and test each configured service now."""
     cache.invalidate()
@@ -606,8 +608,8 @@ def _check_exists(kind, repository, value) -> None:
     elif kind == REPOSITORY:
         if is_github(value):
             if not GitHubClient().exists(value):
-                raise serializers.ValidationError({"value": f"GitHub has no repository {value}, or the GitHub token "
-                                                            "can't see it."})
+                raise serializers.ValidationError({"value": f"GitHub has no repository {value}, or the token for it "
+                                                            "can't see it: connect its owner on Settings → Integrations → GitHub accounts."})
         elif not BitbucketClient().exists(value):
             raise serializers.ValidationError({"value": f"Bitbucket has no repository {value} in this workspace, or this "
                                                         "account can't see it."})
@@ -701,7 +703,8 @@ def scope_add(request):
 @api_view(["DELETE"])
 @permission_classes([IsAdmin])
 def scope_remove(request, scope_id):
-    row = IntegrationScope.objects.filter(pk=scope_id).first()
+    # Only what scope_add adds: clients' rules, hidden and archived versions have their own pages and permissions.
+    row = IntegrationScope.objects.filter(pk=scope_id, kind__in=ScopeSerializer().fields["kind"].choices).first()
     _refuse_scope(request, row.kind if row else None)
     if row is None:
         return Response({"detail": "Not found."}, status=404)
@@ -772,6 +775,16 @@ class CredentialsSerializer(serializers.Serializer):
                 for key, value in data.items()}
 
 
+def _refuse_token_to_new_site(changes: dict) -> None:
+    """The saved Jira token is sent to the site address, so another site needs the token typed again: otherwise changing the
+    address would hand the token over without the password that viewing it takes."""
+    if "JIRA_BASE_URL" not in changes or changes.get("JIRA_API_TOKEN"):
+        return
+    old, new = credentials.get("JIRA_BASE_URL"), changes["JIRA_BASE_URL"] or settings.JIRA_BASE_URL
+    if old and new and credentials.get("JIRA_API_TOKEN") and urlsplit(old).netloc.lower() != urlsplit(new).netloc.lower():
+        raise serializers.ValidationError({"jira_base_url": "This is another Jira site: enter its API token too, in the same save."})
+
+
 @api_view(["GET", "PUT"])
 @permission_classes([IsSuperAdmin])
 def credentials_settings(request):
@@ -779,6 +792,7 @@ def credentials_settings(request):
         return Response({"fields": credentials_json()})
     s = CredentialsSerializer(data=request.data)
     s.is_valid(raise_exception=True)
+    _refuse_token_to_new_site(s.validated_data)
     changed = credentials.save(s.validated_data, request.user)
     if changed:
         cache.invalidate()  # answers fetched with the old account must not be shown any more
@@ -788,9 +802,76 @@ def credentials_settings(request):
     return Response({"fields": credentials_json(), "status": status_json(products.from_request(request))})
 
 
+class GitHubAccountSerializer(serializers.Serializer):
+    repository = serializers.CharField(max_length=300)
+    token = serializers.CharField(max_length=4096)
+
+    def validate_repository(self, value):
+        """owner/name, or the address copied from the browser."""
+        name = re.sub(r"^https?://[^/]+/", "", value.strip())
+        name = "/".join(name.split("/")[:2]).removesuffix(".git")
+        if not (is_github(name) and is_valid(name)):
+            raise serializers.ValidationError("Use the repository's address, e.g. https://github.com/acme/icrm-mobile")
+        return name
+
+    def validate_token(self, value):
+        if not SECRET_RE.match(value):
+            raise serializers.ValidationError("Paste the token without spaces.")
+        return value
+
+
+def _github_accounts_json() -> list[dict]:
+    """Every GitHub token, masked, with the repositories read with it. First the main one (GITHUB_TOKEN, saved here or in .env),
+    named after the owners that have no token of their own."""
+    names, own = github_client.own_repositories(), credentials.github_accounts()
+    shared = [n for n in names if n.split("/")[0].lower() not in own]
+    main = [{"name": "GITHUB_TOKEN", "owner": ", ".join(dict.fromkeys(n.split("/")[0] for n in shared)) or None,
+             "source": credentials.source("GITHUB_TOKEN"), "masked": masked(credentials.get("GITHUB_TOKEN")),
+             "repositories": shared}] if credentials.get("GITHUB_TOKEN") else []
+    return main + [{"name": f"@{owner}", "owner": owner, "source": "app", "masked": masked(credentials.github_token(owner)),
+             "repositories": [n for n in names if n.split("/")[0].lower() == owner]} for owner in own]
+
+
+@never_cache
+@api_view(["GET", "POST"])
+@permission_classes([IsSuperAdmin])
+@service_errors
+def github_accounts(request):
+    """The GitHub owners with a token of their own. POST {repository, token} connects one, or replaces its token: saved only
+    after the token has read that repository."""
+    if request.method == "GET":
+        return Response({"accounts": _github_accounts_json()})
+    s = GitHubAccountSerializer(data=request.data)
+    s.is_valid(raise_exception=True)
+    name = GitHubClient(token=s.validated_data["token"]).try_repository(s.validated_data["repository"])
+    owner = s.validated_data["repository"].split("/")[0].lower()
+    credentials.save({f"@{owner}": s.validated_data["token"]}, request.user)
+    cache.invalidate()
+    record(request, audit.INTEGRATION_SETTINGS, request.user, target="integrations", details=f"connected GitHub account {owner}")
+    return Response({"accounts": _github_accounts_json(), "repository": name})
+
+
+@api_view(["DELETE"])
+@permission_classes([IsSuperAdmin])
+def github_account_remove(request, owner):
+    """Forget an owner's token. Its repositories stay in the app, and are read with the main GitHub token if that may."""
+    if owner.lower() not in credentials.github_accounts():
+        return Response({"detail": "Not found."}, status=404)
+    credentials.save({f"@{owner.lower()}": None}, request.user)
+    cache.invalidate()
+    record(request, audit.INTEGRATION_SETTINGS, request.user, target="integrations", details=f"removed GitHub account {owner.lower()}")
+    return Response({"accounts": _github_accounts_json()})
+
+
 class RevealSerializer(serializers.Serializer):
-    name = serializers.ChoiceField(choices=sorted(credentials.SECRETS))
+    name = serializers.CharField(max_length=40)
     password = serializers.CharField(max_length=4096, trim_whitespace=False)
+
+    def validate_name(self, value):
+        """A secret setting, or "@<owner>": the token of a GitHub account."""
+        if value not in credentials.SECRETS and value not in [f"@{owner}" for owner in credentials.github_accounts()]:
+            raise serializers.ValidationError("There is no such key.")
+        return value
 
 
 @never_cache
@@ -807,7 +888,7 @@ def credential_reveal(request):
         record(request, audit.INTEGRATION_SETTINGS, request.user, target="integrations",
                details=f"wrong password to view {name}")
         return Response({"detail": "That password is wrong."}, status=403)
-    value = credentials.get(name)
+    value = credentials.github_token(name[1:]) if name.startswith("@") else credentials.get(name)
     if not value:
         return Response({"detail": "Nothing is saved for this key."}, status=404)
     # The name only: the value stays out of the audit log.

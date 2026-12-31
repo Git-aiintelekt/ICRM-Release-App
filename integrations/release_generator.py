@@ -1,6 +1,6 @@
 """Release notes drafted from release branches (Bitbucket or GitHub, through repos.Client) and Jira.
 
-A version is a branch named release/icrm_release_<version>_<date>, e.g. release/icrm_release_10_9_0_18122025 is
+A version is a branch named release/<project>_release_<version>_<date>, e.g. release/icrm_release_10_9_0_18122025 is
 version 10.9.0 started on 18 Dec 2025 (DDMMYYYY; older branches use DDMMYY). Its changes are the commits on that
 branch that aren't on the previous version's branch in the same repository (git's include/exclude): the work that
 came into this version. Jira keys are taken from those commit messages, and each issue's summary, description and
@@ -27,9 +27,10 @@ from .models import BRANCH, IntegrationScope
 from .repo_names import is_github
 
 RELEASE_PREFIX = "release/"
-# icrm_release_10_9_0_18122025, optionally under release/. Copies with anything before or after (backups,
-# personal copies, hotfix/...) don't match.
-BRANCH_RE = re.compile(r"^(?P<prefix>release/)?icrm_release_(?P<version>\d+(?:_\d+)*)_(?P<date>\d{8}|\d{6})$")
+# release/cstore_release_1_0_0_30122026: any project name (letters, digits, "-"). Without release/ in front only
+# icrm_release_..., from before that folder was used: other names there are test and personal branches. Copies with anything
+# before or after (backups, citi_icrm_release_..., hotfix/...) don't match.
+BRANCH_RE = re.compile(r"^(?:(?P<prefix>release/)[A-Za-z][A-Za-z0-9-]*|icrm)_release_(?P<version>\d+(?:_\d+)*)_(?P<date>\d{8}|\d{6})$")
 # The release tables are MySQL utf8 (3 bytes): characters outside it, such as emoji, can't be stored.
 OUTSIDE_UTF8MB3 = re.compile("[\U00010000-\U0010FFFF]")
 TITLE_MAX, DESCRIPTION_MAX = 500, ReleaseItem.DESCRIPTION_MAX
@@ -58,7 +59,7 @@ def parse_branch(name: str) -> dict | None:
 
 # The version and start date anywhere in a branch name (citi_icrm_release_10_9_0_18122025_jan826): a guess for
 # branches picked by hand, which don't follow the naming exactly.
-VERSION_IN_NAME = re.compile(r"icrm_release_(?P<version>\d+(?:_\d+)*)_(?P<date>\d{8}|\d{6})(?!\d)")
+VERSION_IN_NAME = re.compile(r"(?<![A-Za-z0-9])[A-Za-z][A-Za-z0-9-]*_release_(?P<version>\d+(?:_\d+)*)_(?P<date>\d{8}|\d{6})(?!\d)")
 
 
 def guess_branch(name: str) -> dict | None:
@@ -89,8 +90,8 @@ def find_branches(product, text: str) -> list[dict]:
 
 
 def _release_branches(client: repos.Client, slug: str) -> list[dict]:
-    """Every icrm_release_* branch of the repository that follows the naming exactly, plain or under release/."""
-    found = [parse_branch(n or "") for n in client.release_branch_names(slug, "icrm_release_")]
+    """Every release branch of the repository that follows the naming exactly, plain or under release/."""
+    found = [parse_branch(n or "") for n in client.release_branch_names(slug, "_release_")]
     return [b for b in found if b]
 
 
@@ -128,8 +129,8 @@ def release_repositories(product) -> list[str]:
 
 
 def published_branches(product, scope_branches: dict[str, list[str]]) -> list[dict]:
-    """The product's published releases whose release/ branch, in one of its repositories, is in the scope:
-    [{version, branches: [{repository, branch}]}]."""
+    """The product's published releases whose release/ branch, in one of its repositories, is in the scope, without
+    archived ones: [{version, branches: [{repository, branch}]}]."""
     found: dict[str, list[dict]] = {}
     slugs = release_repositories(product)
     for slug, names in scope_branches.items():
@@ -140,6 +141,8 @@ def published_branches(product, scope_branches: dict[str, list[str]]) -> list[di
             if branch and branch["release"]:
                 found.setdefault(branch["version"], []).append({"repository": slug, "branch": name})
     published = set(ReleaseVersion.objects.filter(product_id=product.id, version__in=found).values_list("version", flat=True))
+    if published:
+        published -= scope.archived_versions(product.id)
     return [{"version": v, "branches": b} for v, b in found.items() if v in published]
 
 
@@ -238,7 +241,7 @@ def versions(product) -> list[dict]:
                                           "previousBranch": previous["branch"] if previous else None,
                                           "previousVersion": previous["version"] if previous else None})
     existing = set(ReleaseVersion.objects.filter(product_id=product.id).values_list("version", flat=True))
-    hidden = scope.hidden_versions(product.id) & existing
+    hidden = scope.replaceable_versions(product.id) & existing
     return [{**v, "date": v["date"].isoformat() if v["date"] else None,
              "published": v["version"] in existing - hidden, "hidden": v["version"] in hidden}
             for _, v in sorted(found.items(), reverse=True)]
@@ -433,7 +436,7 @@ def chosen_entry(product, version: str, chosen: list[dict]) -> dict:
         raise BadQuery(f"{', '.join(wrong)} is not a repository of {product.label}.")
     guess = next((g for g in (guess_branch(c["branch"]) for c in chosen) if g), None)
     published = ReleaseVersion.objects.filter(product_id=product.id, version=version).exists() \
-        and version not in scope.hidden_versions(product.id)
+        and version not in scope.replaceable_versions(product.id)
     return {"version": version, "date": guess["date"].isoformat() if guess and guess["date"] else None,
             "published": published,
             "repositories": [{"repository": c["repository"], "branch": c["branch"],

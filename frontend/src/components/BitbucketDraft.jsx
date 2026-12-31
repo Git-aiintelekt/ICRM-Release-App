@@ -214,7 +214,8 @@ function BitbucketDraft({ onDraft }) {
     <section className="bitbucket-draft" aria-labelledby="bitbucket-draft-heading">
       <h2 id="bitbucket-draft-heading">Draft from a release branch</h2>
       <p className="settings-hint">
-        Each branch named <code>release/icrm_release_&lt;version&gt;_&lt;date&gt;</code> is a version. Its changes are
+        Each branch named <code>release/&lt;project&gt;_release_&lt;version&gt;_&lt;date&gt;</code> is a version (e.g.{' '}
+        <code>release/cstore_release_1_0_0_30122026</code>). Its changes are
         the Jira issues mentioned in the commits that aren&apos;t on the previous version&apos;s branch.
       </p>
       <ApiState
@@ -222,7 +223,7 @@ function BitbucketDraft({ onDraft }) {
         service="bitbucket"
         loadingText="Looking for release branches…"
         isEmpty={(data) => data.length === 0}
-        emptyText="No release/icrm_release_<version>_<date> branches were found in the repositories."
+        emptyText="No release/<project>_release_<version>_<date> branches were found in the repositories."
       >
         {(data) => <VersionPicker versions={data} onDraft={onDraft} />}
       </ApiState>

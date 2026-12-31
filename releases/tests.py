@@ -18,6 +18,7 @@ from integrations.tests.fakes import FakeProduct, FakeUser
 
 from . import api
 from .models import ReleaseItem
+from .sample_media import GIF, WEBM, mp4, png
 from .services import code_blocks, release_docx, release_email, sensitive
 from .services.docx_parser import parse_docx
 from .services.release_json import public_release_json
@@ -28,6 +29,8 @@ HIDDEN = set()  # versions hidden because their release branch was removed (a da
 
 def setUpModule():
     enterModuleContext(mock.patch("integrations.scope.hidden_versions", side_effect=lambda product_id: HIDDEN))
+    enterModuleContext(mock.patch("integrations.scope.archived_versions", return_value=set()))
+    enterModuleContext(mock.patch("integrations.scope.restore_version", return_value=False))
     enterModuleContext(mock.patch("releases.access.for_user", return_value=None))  # no product limits (a table)
 
 
@@ -123,6 +126,30 @@ class ReleaseEmailTests(SimpleTestCase):
         self.assertNotIn("Unfinished draft", document_xml(content) + sent.body)
         self.assertEqual(self.audit.call_args.args[1], "RELEASE_EMAIL")
 
+    def test_code_changes_are_attached_only_when_asked(self):
+        key = RELEASE["items"][0]["jiraId"]
+        block = {"changed": True, "oldStart": 1, "newStart": 1, "before": ["was"], "after": ["now", "password = hunter22"]}
+        found = [{"key": key, "commits": 1, "cut": False, "onlyMerges": False, "files": [
+            {"repository": "r", "path": "src/A.java", "oldPath": None, "status": "modified", "binary": False, "added": 2, "removed": 1,
+             "changes": [{"commit": {"date": "2026-10-01"}, "hunks": [[block]], "cut": False}]}]}]
+        data = {"to": ["a@x.test"], "message": "FYI", "code": [key], "diff": True}
+        with mock.patch("releases.api._code_changes", return_value=found) as read:
+            shown = self.call(api.email_preview, ADMIN, method="post", data=data).data
+            self.assertEqual((shown["code"]["hidden"], shown["code"]["issues"]), (1, [{"key": key, "files": ["src/A.java"]}]))
+            self.assertEqual(mail.outbox, [])
+            self.assertEqual(self.call(api.email_release, ADMIN, method="post", data=data).status_code, 200)
+            name, content, _ = mail.outbox[0].attachments[0]
+            self.assertEqual(name, "iCRM-code-changes-11.1.docx")
+            self.assertIn("now", document_xml(content))
+            self.assertNotIn("hunter22", document_xml(content))
+            self.assertIn(f"code of {key}", self.audit.call_args.kwargs["details"])
+            read.reset_mock()
+            self.call(api.email_release, ADMIN, method="post", data={"to": ["a@x.test"], "message": "FYI"})
+            read.assert_not_called()
+            self.assertEqual(mail.outbox[1].attachments, [])
+        with mock.patch("releases.api._code_changes", return_value=[{**found[0], "files": []}]):
+            self.assertEqual(self.call(api.email_release, ADMIN, method="post", data=data).status_code, 400)
+
     def test_preview_shows_the_email_and_sends_nothing(self):
         data = {"to": ["A@x.test"], "cc": ["a@x.test", "b@x.test"], "message": "FYI", "notes": True}
         shown = self.call(api.email_preview, ADMIN, method="post", data=data)
@@ -141,10 +168,10 @@ class ReleaseEmailTests(SimpleTestCase):
         self.assertEqual(self.call(api.email_preview, VIEWER, method="post", data=data).status_code, 403)
 
     def test_a_chosen_logo_is_inside_the_email(self):
-        png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR" + (480).to_bytes(4) + (100).to_bytes(4) + b"rest"
+        picture = png(480, 100)
         with tempfile.TemporaryDirectory() as folder, self.settings(IMAGE_DIR=folder), \
                 mock.patch.object(api.EmailLogo.objects, "filter") as found:
-            name, content_type = api.image_store.save_bytes(png)
+            name, content_type = api.image_store.save_bytes(picture)
             found.return_value.first.return_value = api.EmailLogo(id=7, name='A "B" logo', file_name=name, content_type=content_type)
             data = {"to": ["a@x.test"], "message": "Hi <all>\nBye", "logo": 7, "align": "center", "notes": True}
             shown = self.call(api.email_preview, ADMIN, method="post", data=data)
@@ -161,7 +188,7 @@ class ReleaseEmailTests(SimpleTestCase):
         self.assertIn('<p align="center"', html)
         self.assertIn("Hi &lt;all&gt;<br>", html)
         self.assertIn("Hi <all>", parts["text/plain"].get_payload(decode=True).decode())
-        self.assertEqual((parts["image/png"]["Content-ID"], parts["image/png"].get_payload(decode=True)), ("<logo>", png))
+        self.assertEqual((parts["image/png"]["Content-ID"], parts["image/png"].get_payload(decode=True)), ("<logo>", picture))
         self.assertIn(release_docx.MIME_TYPE, parts)
         self.assertIn("logo A", self.audit.call_args.kwargs["details"])
 
@@ -172,7 +199,6 @@ class ReleaseEmailTests(SimpleTestCase):
 
     def test_adding_a_logo_checks_the_picture_and_the_role(self):
         from django.core.files.uploadedfile import SimpleUploadedFile
-        gif = b"GIF89a" + (10).to_bytes(2, "little") * 2
 
         def add(user, content, name="Citi"):
             request = self.factory.post("/api/x", {"name": name, "file": SimpleUploadedFile("l.png", content)}, format="multipart")
@@ -183,12 +209,12 @@ class ReleaseEmailTests(SimpleTestCase):
             logos.filter.return_value.exists.return_value = False
             logos.count.return_value = 0
             logos.all.return_value = []
-            for content in (b"<svg/>", MP4, gif + b"x" * api.MAX_LOGO_BYTES):
+            for content in (b"<svg/>", MP4, GIF + b"x" * api.MAX_LOGO_BYTES):
                 self.assertEqual(add(ADMIN, content).status_code, 400)
-            self.assertEqual(add(ADMIN, gif, name=" ").status_code, 400)
-            self.assertEqual(add(VIEWER, gif).status_code, 403)
+            self.assertEqual(add(ADMIN, GIF, name=" ").status_code, 400)
+            self.assertEqual(add(VIEWER, GIF).status_code, 403)
             logos.create.assert_not_called()
-            self.assertEqual(add(ADMIN, gif).status_code, 201)
+            self.assertEqual(add(ADMIN, GIF).status_code, 201)
             self.assertEqual(logos.create.call_args.kwargs["content_type"], "image/gif")
             self.assertEqual(len(list(Path(folder).iterdir())), 1)
             for user, status in ((None, 401), (VIEWER, 403)):
@@ -220,7 +246,7 @@ class ReleaseEmailTests(SimpleTestCase):
         from django.core.files.uploadedfile import SimpleUploadedFile
         response = self.multipart({"to": ["a@x.test", "b@x.test"], "message": "See attached", "notes": "true",
                                    "files": [SimpleUploadedFile("C:\\fake\\Plan.pdf", b"%PDF-1", "application/pdf"),
-                                             SimpleUploadedFile("shot.png", b"png", "image/png")]})
+                                             SimpleUploadedFile("shot.png", png(), "image/png")]})
         self.assertEqual(response.status_code, 200, response.data)
         self.assertEqual(response.data["files"], ["Plan.pdf", "shot.png"])
         sent = mail.outbox[0]
@@ -232,7 +258,9 @@ class ReleaseEmailTests(SimpleTestCase):
         from django.core.files.uploadedfile import SimpleUploadedFile
         bad = self.multipart({"to": ["a@x.test"], "files": [SimpleUploadedFile("run.exe", b"MZ")]})
         self.assertEqual(bad.status_code, 400)
-        many = self.multipart({"to": ["a@x.test"], "files": [SimpleUploadedFile(f"{i}.txt", b"x") for i in range(6)]})
+        renamed = self.multipart({"to": ["a@x.test"], "files": [SimpleUploadedFile("shot.png", b"MZ", "image/png")]})
+        self.assertEqual(renamed.status_code, 400)
+        many = self.multipart({"to": ["a@x.test"], "files": [SimpleUploadedFile(f"{i}.txt", b"x") for i in range(11)]})
         self.assertEqual(many.status_code, 400)
         self.assertEqual(mail.outbox, [])
 
@@ -469,6 +497,54 @@ class PublishExistingVersionTests(SimpleTestCase):
         self.assertIn("super admin", response.data["detail"])
         self.versions.objects.filter.return_value.first.assert_not_called()
 
+    def test_nobody_replaces_an_archived_version(self):
+        self.versions.objects.filter.return_value.exists.return_value = True
+        with mock.patch.object(api.scope, "hidden_versions", return_value={"11.1"}), \
+                mock.patch.object(api.scope, "archived_versions", return_value={"11.1"}):
+            response = self.publish(self.BODY)
+        self.assertEqual(response.status_code, 409)
+        self.assertIn("is archived", response.data["detail"])
+        self.versions.objects.create.assert_not_called()
+
+
+class ArchiveTests(SimpleTestCase):
+    factory = APIRequestFactory()
+
+    def setUp(self):
+        self.release = mock.Mock(product_id=1, version="11.1", __str__=lambda s: "iCRM 11.1")
+        mock.patch("releases.api._get_release", return_value=self.release).start()
+        mock.patch("releases.api._versions_json", return_value=[]).start()
+        mock.patch("releases.api.transaction").start()
+        self.audit = mock.patch("releases.api.record").start()
+        self.latest = mock.patch("releases.api.refresh_latest").start()
+        self.archive = mock.patch.object(api.scope, "archive_version", return_value=True).start()
+        self.restore = mock.patch.object(api.scope, "restore_version", return_value=True).start()
+        self.addCleanup(mock.patch.stopall)
+
+    def call(self, data, user=ADMIN):
+        request = self.factory.post("/api/admin/releases/5/archive", data, format="json")
+        force_authenticate(request, user=user)
+        return api.archive_release(request, release_id=5).status_code
+
+    def test_archive_and_restore_move_latest_and_are_audited(self):
+        self.assertEqual(self.call({"archived": True}), 200)
+        self.archive.assert_called_once_with(1, "11.1", ADMIN)
+        self.assertEqual(self.audit.call_args.kwargs["details"], "archived")
+        self.assertEqual(self.call({"archived": False}), 200)
+        self.restore.assert_called_once_with(1, "11.1")
+        self.assertEqual(self.audit.call_args.kwargs["details"], "restored from the archive")
+        self.assertEqual(self.latest.call_count, 2)
+
+    def test_twice_changes_nothing(self):
+        self.archive.return_value = False
+        self.assertEqual(self.call({"archived": True}), 200)
+        self.audit.assert_not_called()
+
+    def test_only_with_the_integrations_setting(self):
+        self.assertEqual(self.call({"archived": True}, VIEWER), 403)
+        self.assertEqual(self.call({}), 400)
+        self.archive.assert_not_called()
+
 
 class CsvParserTests(SimpleTestCase):
     def test_reads_the_export_columns(self):
@@ -521,7 +597,9 @@ class SignedInReadTests(SimpleTestCase):
         request = self.factory.get("/api/release-images/1")
         request.user = AnonymousUser()
         self.assertEqual(api.release_image(request, 1).status_code, 401)
-        request.user = mock.Mock(is_authenticated=True)
+        request.user = mock.Mock(is_authenticated=True, must_change_password=True)
+        self.assertEqual(api.release_image(request, 1).status_code, 401)
+        request.user = mock.Mock(is_authenticated=True, must_change_password=False)
         with mock.patch("releases.api.ReleaseImage.objects.filter") as images, self.assertRaises(Http404):
             images.return_value.first.return_value = None
             api.release_image(request, 1)
@@ -695,8 +773,7 @@ class PublicReadTests(SimpleTestCase):
         self.assertEqual(api.list_releases(self.factory.get("/api/releases")).status_code, 401)
 
 
-MP4 = b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 100
-WEBM = b"\x1a\x45\xdf\xa3" + b"\x00" * 100
+MP4 = mp4()
 
 
 class VideoTests(SimpleTestCase):
@@ -718,13 +795,14 @@ class VideoTests(SimpleTestCase):
         self.assertEqual(content_type, "video/mp4")
         self.assertIsNotNone(image_store.path_for(name))
 
-    def test_size_limits_are_25_mb_for_videos_and_5_mb_for_images(self):
+    def test_size_limits_are_25_mb_for_videos_and_10_mb_for_images(self):
         from .services import image_store
-        image_store.save_bytes(MP4 + b"\x00" * (6 * 1024 * 1024))  # over the image limit, fine for a video
+        image_store.save_bytes(mp4(11 * 1024 * 1024))  # over the image limit, fine for a video
         with self.assertRaisesMessage(image_store.ImageError, "larger than 25 MB"):
-            image_store.save_bytes(MP4 + b"\x00" * (25 * 1024 * 1024))
-        with self.assertRaisesMessage(image_store.ImageError, "larger than 5 MB"):
-            image_store.save_bytes(b"GIF89a" + b"\x00" * (5 * 1024 * 1024))
+            image_store.save_bytes(mp4(25 * 1024 * 1024))
+        with self.assertRaisesMessage(image_store.ImageError, "larger than 10 MB"):
+            image_store.save_bytes(GIF + b"\x00" * (10 * 1024 * 1024))
+        image_store.save_bytes(GIF + b"\x00" * (9 * 1024 * 1024))
 
     def test_word_documents_cannot_carry_videos(self):
         import base64

@@ -8,6 +8,7 @@ so the React app works unchanged:
 import re
 from datetime import datetime
 
+from django.core.cache import caches
 from rest_framework import exceptions, permissions, status
 from rest_framework.parsers import JSONParser
 from rest_framework.response import Response
@@ -15,6 +16,8 @@ from rest_framework.throttling import SimpleRateThrottle
 from rest_framework.views import exception_handler as drf_exception_handler
 
 from accounts.areas import can_open
+
+from .client_ip import client_ip
 
 _CAMEL_RE = re.compile(r"(?<!^)(?=[A-Z])")
 
@@ -135,7 +138,14 @@ class IsSuperAdmin(permissions.BasePermission):
 
 # ---- Rate limits on the sign-in and public endpoints, per client IP (rates: REST_FRAMEWORK["DEFAULT_THROTTLE_RATES"]) ----
 
-class _ClientIPThrottle(SimpleRateThrottle):
+class _Throttle(SimpleRateThrottle):
+    cache = caches["security"]  # its own cache: busy Jira pages can't push the counts out
+
+    def get_ident(self, request):
+        return client_ip(request)
+
+
+class _ClientIPThrottle(_Throttle):
     """Counts requests per client IP; NUM_PROXIES decides whether X-Forwarded-For is trusted."""
 
     def get_cache_key(self, request, view):
@@ -163,7 +173,7 @@ class PublicReadThrottle(_ClientIPThrottle):
     scope = "public_read"
 
 
-class CacheClearThrottle(SimpleRateThrottle):
+class CacheClearThrottle(_Throttle):
     """Clear cache & refresh, per signed-in user (THROTTLE_CACHE_CLEAR)."""
     scope = "cache_clear"
 
@@ -171,7 +181,7 @@ class CacheClearThrottle(SimpleRateThrottle):
         return self.cache_format % {"scope": self.scope, "ident": getattr(request.user, "pk", None) or self.get_ident(request)}
 
 
-class AssistantThrottle(SimpleRateThrottle):
+class AssistantThrottle(_Throttle):
     """In-app assistant (robot) questions per signed-in user, or per client IP on the public page (THROTTLE_ASSISTANT): no AI, but Jira is read."""
     scope = "assistant"
 
@@ -179,7 +189,7 @@ class AssistantThrottle(SimpleRateThrottle):
         return self.cache_format % {"scope": self.scope, "ident": getattr(request.user, "pk", None) or self.get_ident(request)}
 
 
-class AiThrottle(SimpleRateThrottle):
+class AiThrottle(_Throttle):
     """AI requests per signed-in user (THROTTLE_AI)."""
     scope = "ai"
 

@@ -64,3 +64,9 @@ class Client:
 
     def version_commit_messages(self, name: str, branch: str, previous: str | None) -> dict:
         return self.for_repository(name).version_commit_messages(name, branch, previous)
+
+    def version_commits(self, name: str, branch: str, previous: str | None) -> dict:
+        return self.for_repository(name).version_commits(name, branch, previous)
+
+    def commit_files(self, name: str, commit: str) -> dict:
+        return self.for_repository(name).commit_files(name, commit)

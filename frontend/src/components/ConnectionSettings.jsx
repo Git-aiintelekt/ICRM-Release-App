@@ -12,7 +12,6 @@ const toKey = (name) => name.toLowerCase().replace(/_([a-z])/g, (_, c) => c.toUp
 // Shown in an empty box: what the field is for (the labels stay short so the three columns line up).
 const EMPTY_HINT = {
   BITBUCKET_ACCESS_TOKEN: 'Optional: instead of email + API token',
-  GITHUB_TOKEN: 'Only for GitHub repositories',
   ANTHROPIC_API_KEY: 'Turns on the AI assistant',
 };
 
@@ -29,7 +28,7 @@ const EyeIcon = ({ off }) => (
 
 // A saved key: masked, with an eye that shows it in full after the admin re-enters their own password (audited),
 // for SHOW_SECONDS. It lives inside the connection <form>, so Enter here must not save the form.
-function SecretValue({ field, busy }) {
+export function SecretValue({ field, busy }) {
   const [asking, setAsking] = useState(false);
   const [password, setPassword] = useState('');
   const [shown, setShown] = useState(null);
@@ -220,7 +219,7 @@ function ConnectionForm({ fields, saved, setSaved, onSaved }) {
   );
 }
 
-// Settings → Integrations: the Jira / Bitbucket / GitHub accounts and tokens. Saved on the server, encrypted; a token is
+// Settings → Integrations: the Jira / Bitbucket accounts and tokens and the AI key. Saved on the server, encrypted; a token is
 // never sent to the browser: a saved one shows masked (dots and its last 4 characters), with Edit and Remove. A value saved here replaces the .env value; an empty field falls back to .env.
 function ConnectionSettings({ onChange }) {
   const credentials = useApi(() => getCredentials(), []);
@@ -232,7 +231,7 @@ function ConnectionSettings({ onChange }) {
       {(data) => (
         <ConnectionForm
           key={JSON.stringify(data.fields)}
-          fields={data.fields}
+          fields={data.fields.filter((f) => f.name !== 'GITHUB_TOKEN')} // GitHub tokens: GitHubAccounts.jsx
           saved={saved}
           setSaved={setSaved}
           onSaved={() => {

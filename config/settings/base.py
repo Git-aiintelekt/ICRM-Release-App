@@ -41,6 +41,7 @@ INSTALLED_APPS = [
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
     "whitenoise.middleware.WhiteNoiseMiddleware",
+    "config.middleware.BodySizeLimitMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
@@ -69,8 +70,7 @@ TEMPLATES = [
 ]
 
 # ---- Content Security Policy: only this site's own scripts, styles, images and API ----
-# Report-only by default: browsers log what the policy would block (developer tools console) but block nothing.
-# Once the React app and Django Admin show no reports, set CSP_ENFORCE=true to enforce it.
+# Enforced unless CSP_ENFORCE=false: then browsers only log what it would block (developer tools console).
 from django.utils.csp import CSP  # noqa: E402
 
 _CSP_POLICY = {
@@ -85,7 +85,7 @@ _CSP_POLICY = {
     "frame-ancestors": [CSP.NONE],
     "form-action": [CSP.SELF],
 }
-if env("CSP_ENFORCE", "false").lower() == "true":
+if env("CSP_ENFORCE", "true").lower() == "true":
     SECURE_CSP = _CSP_POLICY
 else:
     SECURE_CSP_REPORT_ONLY = _CSP_POLICY
@@ -113,9 +113,15 @@ AUTHENTICATION_BACKENDS = ["accounts.backends.EmailBackend"]
 # Same PBKDF2 format as python-backend, so existing passwords keep working in both.
 PASSWORD_HASHERS = ["accounts.hashers.LegacyPBKDF2Hasher"]
 LOGIN_URL = "admin:login"
+# Checked when a password is chosen (accounts/api.py and Django Admin); existing passwords keep working.
+AUTH_PASSWORD_VALIDATORS = [
+    {"NAME": f"django.contrib.auth.password_validation.{name}"}
+    for name in ("MinimumLengthValidator", "CommonPasswordValidator", "NumericPasswordValidator")
+]
 
 APP_SECRET_KEY = env("APP_SECRET_KEY") or SECRET_KEY
 TOKEN_TTL_SECONDS = int(env("TOKEN_TTL_SECONDS", str(8 * 60 * 60)))
+SESSION_COOKIE_AGE = TOKEN_TTL_SECONDS  # the cookie that shows screenshots and opens Django Admin ends with the sign-in
 PASSWORD_RESET_TTL_SECONDS = int(env("PASSWORD_RESET_TTL_SECONDS", str(30 * 60)))
 APP_BASE_URL = env("APP_BASE_URL", "http://localhost:8000").rstrip("/")
 # The email the default admin account signs in with (manage.py setup creates it when there are no users).
@@ -167,6 +173,9 @@ DATA_UPLOAD_MAX_MEMORY_SIZE = 60 * 1024 * 1024
 
 UPLOAD_DIR = Path(env("UPLOAD_DIR", BASE_DIR / "media"))
 IMAGE_DIR = UPLOAD_DIR / "release-images"
+# Pictures and videos sent as links in release notes emails (releases/services/email_links.py), and for how many days.
+EMAIL_FILE_DIR = UPLOAD_DIR / "email-files"
+EMAIL_LINK_DAYS = max(1, int(env("EMAIL_LINK_DAYS", "90")))
 
 # Django Admin (/admin/) is switched off unless ENABLE_DJANGO_ADMIN=true.
 # The React app's own /api/admin/... endpoints are not affected.
@@ -241,10 +250,16 @@ INTEGRATION_CACHE_SECONDS = int(env("INTEGRATION_CACHE_SECONDS", "300"))
 # Published releases add the Jira issues committed to their release branch afterwards, by themselves
 # (integrations/release_sync.py). false: a release keeps only what was published or added by hand.
 RELEASE_BRANCH_SYNC = env("RELEASE_BRANCH_SYNC", "true").lower() == "true"
+# Every product is synced this often without anyone opening a page. 0 = only when a page is opened.
+AUTO_SYNC_MINUTES = int(env("AUTO_SYNC_MINUTES", "60"))
 
 # In-process cache for Jira/Bitbucket responses (waitress runs one process, so every thread shares it).
 CACHES = {
     "default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache", "LOCATION": "release-notes"},
+    # Failed sign-ins, sign-up codes and rate limits. Apart and large: Django drops entries of a full cache at random (300
+    # by default), which would forget a lockout.
+    "security": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache", "LOCATION": "security",
+                 "OPTIONS": {"MAX_ENTRIES": 100_000}},
 }
 
 # ---- Locale: the database stores local times, like python-backend ----

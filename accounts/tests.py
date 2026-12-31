@@ -4,7 +4,7 @@ import time
 from unittest import mock
 
 from django.core import mail
-from django.core.cache import cache
+from django.core.cache import caches
 from django.test import SimpleTestCase, override_settings
 from rest_framework.test import APIRequestFactory, force_authenticate
 
@@ -20,7 +20,7 @@ LoginThrottle, RegisterThrottle = api.LoginThrottle, api.RegisterThrottle
 @override_settings(APP_SECRET_KEY="test-secret", TOKEN_TTL_SECONDS=3600)
 class TokenTests(SimpleTestCase):
     def setUp(self):
-        self.cutoff = mock.patch("accounts.tokens._cutoff", return_value=0.0).start()
+        self.cutoff = mock.patch("accounts.tokens.token_cutoff", return_value=0.0).start()
         self.revoked = mock.patch("accounts.tokens._jti_revoked", return_value=False).start()
         self.addCleanup(mock.patch.stopall)
 
@@ -54,6 +54,13 @@ class TokenTests(SimpleTestCase):
         self.assertEqual(tokens.read_token(legacy), 42)
         self.cutoff.return_value = 1.0
         self.assertIsNone(tokens.read_token(legacy))
+
+    def test_signing_out_everywhere_ends_the_session_cookie(self):
+        user = AppUser(pk=42, username="a@b.test", password="pbkdf2$hash")
+        before = user.get_session_auth_hash()
+        self.assertEqual(before, user.get_session_auth_hash())
+        self.cutoff.return_value = time.time()
+        self.assertNotEqual(before, user.get_session_auth_hash())
 
     def test_reset_token_is_not_a_sign_in_token(self):
         user = AppUser(pk=42, username="a@b.test", password="pbkdf2$hash")
@@ -93,7 +100,7 @@ class AuthApiTestCase(SimpleTestCase):
     factory = APIRequestFactory()
 
     def setUp(self):
-        cache.clear()
+        caches["security"].clear()
         self.audit = mock.patch("accounts.api.record").start()
         mock.patch("accounts.api._find_user", return_value=None).start()
         self.addCleanup(mock.patch.stopall)
@@ -256,14 +263,14 @@ class SignUpCodeTests(AuthApiTestCase):
         self.assertEqual(self.send().status_code, 202)
         self.assertEqual(self.send().status_code, 429)  # within the minute
         with mock.patch("accounts.signup_codes.RESEND_SECONDS", 0):
-            cache.delete(signup_codes._key("wait", self.EMAIL))
+            caches["security"].delete(signup_codes._key("wait", self.EMAIL))
             statuses = [self.send().status_code for _ in range(5)]
         self.assertEqual(statuses, [202, 202, 202, 202, 429])
 
     def test_new_code_replaces_the_old_one(self):
         self.send()
         old = self.emailed_code()
-        cache.delete(signup_codes._key("wait", self.EMAIL))
+        caches["security"].delete(signup_codes._key("wait", self.EMAIL))
         with mock.patch("accounts.signup_codes.secrets.randbelow", return_value=int(self.wrong(old))):
             self.send()
         self.assertEqual(self.verify(old).status_code, 400)
@@ -325,6 +332,8 @@ class ChangePasswordTests(AuthApiTestCase):
     def test_wrong_current_password_or_short_new_one_is_refused(self):
         self.assertEqual(self.change("guess", "a new password").status_code, 400)
         self.assertEqual(self.change("admin", "short").status_code, 400)
+        self.assertEqual(self.change("admin", "password123").status_code, 400)  # among the first ones guessed
+        self.assertEqual(self.change("admin", "4839201756").status_code, 400)
         self.user.set_password.assert_not_called()
 
     def test_change_clears_the_requirement_and_signs_in_again(self):
@@ -424,6 +433,7 @@ class RoleTests(SimpleTestCase):
             ("products", releases_api.add_product, "post", {}), ("products", integrations_api.client_rule_list, "post", {"product_id": 1}),
             ("logos", releases_api.email_logos, "post", {}), ("import", releases_api.publish, "post", {}),
             ("import", integrations_api.release_draft, "post", {}), ("integrations", integrations_api.scope_add, "post", {}),
+            ("integrations", releases_api.release_versions, "get", {}), ("integrations", releases_api.archive_release, "post", {"release_id": 1}),
             ("dashboard", integrations_api.dashboard, "get", {}), ("jira", integrations_api.jira_issues, "get", {}),
             ("repositories", integrations_api.bitbucket_repositories, "get", {}),
             ("commits", integrations_api.bitbucket_commits, "get", {"slug": "x"}),

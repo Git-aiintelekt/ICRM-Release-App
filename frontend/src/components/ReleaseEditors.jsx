@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { MEDIA_ACCEPT, MEDIA_HINT, formatSize, isMedia, mediaProblem } from '../lib/uploadLimits';
 import { useProduct } from '../context/ProductContext';
 import { writeEmailMessage, writeReleaseSummary } from '../services/aiService';
+import CodeChangesPicker from './CodeChangesPicker';
 import AiButton from './AiButton';
 import { CATEGORIES, CATEGORY_ORDER, CSV_TEMPLATE_URL } from '../lib/releaseFormat';
 import * as edit from '../services/adminReleaseEditService';
@@ -162,7 +164,11 @@ export function ScreenshotManager({ releaseId, itemId, images, onSaved, label })
   const { busy, error, run } = useSaver(onSaved);
 
   const upload = async (file) => {
-    const ok = await run(() => edit.addImage(releaseId, file, { caption: newCaption, itemId }));
+    const ok = await run(async () => {
+      const problem = mediaProblem(file);
+      if (problem) throw new Error(problem);
+      return edit.addImage(releaseId, file, { caption: newCaption, itemId });
+    });
     if (ok) {
       setNewCaption('');
     }
@@ -222,10 +228,11 @@ export function ScreenshotManager({ releaseId, itemId, images, onSaved, label })
         <button type="button" className="button button-secondary" disabled={busy} onClick={() => fileRef.current?.click()}>
           {busy ? 'Uploading…' : label}
         </button>
+        <span className="cell-sub">{MEDIA_HINT}</span>
         <input
           ref={fileRef}
           type="file"
-          accept="image/png,image/jpeg,image/gif,image/webp,video/mp4,video/webm"
+          accept={MEDIA_ACCEPT}
           hidden
           onChange={(event) => {
             const file = event.target.files?.[0];
@@ -661,10 +668,10 @@ function AddressBook({ kind, who, saved, onKind, onSaved, onClose }) {
 const MESSAGES_PER_PAGE = 10;
 
 // Extra files on a release notes email; the server checks the same (releases/api.py EMAIL_FILE_TYPES).
-const EMAIL_FILE_TYPES = ['pdf', 'doc', 'docx', 'xls', 'xlsx', 'csv', 'ppt', 'pptx', 'txt', 'png', 'jpg', 'jpeg', 'gif', 'zip'];
-const MAX_EMAIL_FILES = 5;
-const MAX_EMAIL_MB = 15;
-const formatSize = (bytes) => (bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`);
+// Pictures and videos are uploaded when picked: the server attaches the pictures that fit, and links to the rest.
+const EMAIL_FILE_TYPES = ['pdf', 'doc', 'docx', 'xls', 'xlsx', 'csv', 'ppt', 'pptx', 'txt', 'zip'];
+const MAX_EMAIL_FILES = 10;
+const MAX_EMAIL_MB = 10;
 
 // Saved messages (shared by every product): a grid of 10 per page; search, sort, click a row to use it, add, edit or
 // delete them.
@@ -847,7 +854,8 @@ export function ReleaseEmailForm({ release }) {
   const [to, setTo] = useState([]);
   const [cc, setCc] = useState([]);
   const [message, setMessage] = useState('');
-  const [files, setFiles] = useState([]); // extra attachments
+  const [files, setFiles] = useState([]); // documents to attach
+  const [media, setMedia] = useState([]); // uploaded pictures and videos: { token, name, size, contentType }
   const [saved, setSaved] = useState({ to: [], cc: [], templates: [], logos: [] });
   const [logoId, setLogoId] = useState(null); // no logo unless one is picked for this email
   const [book, setBook] = useState(null); // 'to' | 'cc' while the address book is open
@@ -884,28 +892,41 @@ export function ReleaseEmailForm({ release }) {
     }
   };
 
-  const addFiles = (event) => {
+  const addFiles = async (event) => {
     const picked = [...event.target.files];
     event.target.value = '';
-    const all = [...files, ...picked.filter((f) => !files.some((g) => g.name === f.name && g.size === f.size))];
+    const pictures = picked.filter(isMedia);
+    const all = [...files, ...picked.filter((f) => !isMedia(f) && !files.some((g) => g.name === f.name && g.size === f.size))];
+    const problem = pictures.map(mediaProblem).find(Boolean);
     const wrong = all.find((f) => !EMAIL_FILE_TYPES.includes(f.name.split('.').pop().toLowerCase()));
     if (wrong) {
-      setError(`${wrong.name}: this kind of file can't be attached. Allowed: ${EMAIL_FILE_TYPES.join(', ')}.`);
-    } else if (all.length > MAX_EMAIL_FILES) {
+      setError(`${wrong.name}: this kind of file can't be attached. Allowed: ${EMAIL_FILE_TYPES.join(', ')}, pictures and videos.`);
+    } else if (problem) {
+      setError(problem);
+    } else if (all.length + media.length + pictures.length > MAX_EMAIL_FILES) {
       setError(`Attach at most ${MAX_EMAIL_FILES} files.`);
     } else if (all.reduce((n, f) => n + f.size, 0) > MAX_EMAIL_MB * 1024 * 1024) {
-      setError(`The attachments are larger than ${MAX_EMAIL_MB} MB together.`);
+      setError(`The documents are larger than ${MAX_EMAIL_MB} MB together.`);
     } else {
       setError(null);
       setFiles(all);
+      // One at a time: each request stays under the web server's limit, and a refused file doesn't stop the ones before it.
+      await run(async () => {
+        for (const file of pictures) {
+          const added = await edit.addEmailFile(file);
+          setMedia((current) => [...current, added]);
+        }
+      });
     }
   };
 
   // Nothing is sent from the form itself: it opens the preview, which has the Send button.
   const [align, setAlign] = useState('left');
+  const [code, setCode] = useState({ keys: [], lines: true }); // attach the files changed for these Jira issues
+  const [picking, setPicking] = useState(false); // choosing them
   const [notes, setNotes] = useState(false); // attach the release notes document; nothing is attached by itself
   const logo = saved.logos.some((l) => l.id === logoId) ? logoId : null; // null too once that logo is removed
-  const details = { to, cc: cc.filter((a) => !to.includes(a)), message, logo, align, notes };
+  const details = { to, cc: cc.filter((a) => !to.includes(a)), message, logo, align, notes, files, media: media.map((m) => m.token), code: code.keys, diff: code.lines };
   const openPreview = async (event) => {
     event.preventDefault();
     setResult(null);
@@ -913,7 +934,7 @@ export function ReleaseEmailForm({ release }) {
       setError('Choose or type at least one To address.');
       return;
     }
-    if (!message.trim() && !notes && !files.length) {
+    if (!message.trim() && !notes && !files.length && !media.length && !code.keys.length) {
       setError('The email is empty: type a message, or attach the release notes or a file.');
       return;
     }
@@ -921,15 +942,18 @@ export function ReleaseEmailForm({ release }) {
     if (shown) setPreview(shown);
   };
   const send = async () => {
-    const sent = await run(() => edit.emailReleaseNotes(release.id, { ...details, files }));
+    const sent = await run(() => edit.emailReleaseNotes(release.id, details));
     if (sent) {
       setPreview(null);
       setResult(sent);
       setFiles([]);
+      setMedia([]);
       setNotes(false);
+      setCode({ keys: [], lines: true });
     }
   };
 
+  const full = files.length + media.length >= MAX_EMAIL_FILES;
   const sentFiles = [result?.attachment, ...(result?.files ?? [])].filter(Boolean);
   const pickMessage = (t) => {
     setMessage(t.message);
@@ -940,7 +964,7 @@ export function ReleaseEmailForm({ release }) {
     <form className="sensitive-card email-form" onSubmit={openPreview}>
       <p className="field-hint">
         The email has only what you type and attach here. <strong>Attach release notes</strong> adds the {approved} approved{' '}
-        {approved === 1 ? 'change' : 'changes'} of version {release.version} of {who} as a Word document without links.
+        {approved === 1 ? 'change' : 'changes'} of version {release.version} of {who} as a Word document. Videos are links in it, which open without signing in.
         {drafts > 0 && ` ${drafts} still in draft ${drafts === 1 ? 'is' : 'are'} left out.`} The saved To / Cc addresses are{' '}
         {who}&apos;s only.
       </p>
@@ -972,30 +996,45 @@ export function ReleaseEmailForm({ release }) {
       <div className="field email-files">
         <div className="address-label">
           <span>Attachments (optional)</span>
-          <label className={`ai-button attach-button${busy || files.length >= MAX_EMAIL_FILES ? ' is-disabled' : ''}`}>
+          <label className={`ai-button attach-button${busy || full ? ' is-disabled' : ''}`}>
             <span aria-hidden="true">📎</span> Attach files
             <input
               type="file"
               multiple
-              accept={EMAIL_FILE_TYPES.map((t) => `.${t}`).join(',')}
+              accept={`${EMAIL_FILE_TYPES.map((t) => `.${t}`).join(',')},${MEDIA_ACCEPT}`}
               onChange={addFiles}
-              disabled={busy || files.length >= MAX_EMAIL_FILES}
+              disabled={busy || full}
               hidden
             />
           </label>
           <button type="button" className="ai-button attach-button" onClick={() => setNotes(true)} disabled={busy || notes || !approved}>
             <span aria-hidden="true">📄</span> Attach release notes
           </button>
+          <button type="button" className="ai-button attach-button" onClick={() => setPicking(true)} disabled={busy || !approved}>
+            <span aria-hidden="true">🗂</span> Attach code changes
+          </button>
           <span className="cell-sub">
-            Up to {MAX_EMAIL_FILES} files, {MAX_EMAIL_MB} MB together.
+            Up to {MAX_EMAIL_FILES} files. Documents: {MAX_EMAIL_MB} MB together. {MEDIA_HINT} Videos, and pictures that don&apos;t fit, are
+            sent as links.
           </span>
         </div>
-        {(notes || files.length > 0) && (
+        {(notes || files.length > 0 || media.length > 0 || code.keys.length > 0) && (
           <ul className="attach-list">
             {notes && (
               <li>
                 <span className="attach-name">Release notes {release.version} (Word)</span>
                 <button type="button" className="chip-remove" onClick={() => setNotes(false)} disabled={busy} aria-label="Remove the release notes">
+                  ×
+                </button>
+              </li>
+            )}
+            {code.keys.length > 0 && (
+              <li>
+                <span className="attach-name" title={code.keys.join(', ')}>
+                  Code changes of {code.keys.length === 1 ? code.keys[0] : `${code.keys.length} Jira issues`} (Word)
+                </span>
+                <span className="cell-sub">{code.lines ? 'files with source code' : 'list of files'}</span>
+                <button type="button" className="chip-remove" onClick={() => setCode({ ...code, keys: [] })} disabled={busy} aria-label="Remove the code changes">
                   ×
                 </button>
               </li>
@@ -1007,6 +1046,20 @@ export function ReleaseEmailForm({ release }) {
                 </span>
                 <span className="cell-sub">{formatSize(f.size)}</span>
                 <button type="button" className="chip-remove" onClick={() => setFiles(files.filter((g) => g !== f))} disabled={busy} aria-label={`Remove ${f.name}`}>
+                  ×
+                </button>
+              </li>
+            ))}
+            {media.map((m) => (
+              <li key={m.token}>
+                <span className="attach-name" title={m.name}>
+                  {m.name}
+                </span>
+                <span className="cell-sub">
+                  {formatSize(m.size)}
+                  {m.contentType.startsWith('video/') && ' · sent as a link'}
+                </span>
+                <button type="button" className="chip-remove" onClick={() => setMedia(media.filter((g) => g !== m))} disabled={busy} aria-label={`Remove ${m.name}`}>
                   ×
                 </button>
               </li>
@@ -1023,6 +1076,7 @@ export function ReleaseEmailForm({ release }) {
         <p className="form-success" role="status">
           {DELIVERY_NOTES[result.delivery] ?? 'Sent'} to {result.recipients.join(', ')}
           {sentFiles.length > 0 ? `, with ${sentFiles.join(', ')} attached.` : ', without attachments.'}
+          {result.links?.length > 0 && ` Sent as links: ${result.links.join(', ')}.`}
         </p>
       )}
       <div className="edit-actions email-actions">
@@ -1037,7 +1091,6 @@ export function ReleaseEmailForm({ release }) {
       {preview && (
         <EmailPreview
           email={preview}
-          files={files}
           busy={busy}
           error={error}
           onSend={send}
@@ -1045,6 +1098,17 @@ export function ReleaseEmailForm({ release }) {
             setPreview(null);
             setError(null);
           }}
+        />
+      )}
+      {picking && (
+        <CodeChangesPicker
+          release={release}
+          value={code}
+          onSave={(next) => {
+            setCode(next);
+            setPicking(false);
+          }}
+          onClose={() => setPicking(false)}
         />
       )}
       {messages && (

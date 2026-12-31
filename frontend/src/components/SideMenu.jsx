@@ -154,7 +154,7 @@ function SideMenu({ pathname }) {
       </div>
       {/* The robot stands at the left end of this part. */}
       <div className="side-menu-foot">
-        <HeaderTools assistant={robot} placeholder="Search…" />
+        <HeaderTools assistant={robot} search={pathname !== '/'} placeholder="Search…" />
       </div>
     </aside>
   );

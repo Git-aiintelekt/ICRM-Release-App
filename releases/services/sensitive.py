@@ -70,3 +70,26 @@ def is_cleared(item) -> bool:
 def unchecked(item) -> list[dict]:
     """The findings that hide this ReleaseItem; none once an admin marked its text as safe."""
     return [] if is_cleared(item) else find(item.title, item.description)
+
+
+_KEPT = re.compile(r"^(<\w+>|[^:=<>]{1,60}[:=]\s*[\"']?)")  # what comes before the value: "password=", "<token>"
+_KEY_LINE = re.compile(r"^\s*[A-Za-z0-9+/=]{60,}\s*$")  # a line of a certificate or private key
+
+
+def mask(lines: list[str]) -> tuple[list[str], int]:
+    """Lines of code with every finding replaced by [hidden], and how many were. Line by line, so none is lost."""
+    out, count, in_key = [], 0, False
+    for line in lines:
+        starts = "-----BEGIN" in line and "PRIVATE KEY" in line
+        if in_key or starts or _KEY_LINE.match(line):
+            in_key = (in_key or starts) and "-----END" not in line
+            out.append("[hidden]")
+            count += 1
+            continue
+        for _, value in sorted(_find.__wrapped__(line), key=lambda f: -len(f[1])):
+            if value in line:
+                kept = _KEPT.match(value)
+                line = line.replace(value, (kept.group(1) if kept else "") + "[hidden]" + ("</" if value.endswith("</") else ""))
+                count += 1
+        out.append(line)
+    return out, count

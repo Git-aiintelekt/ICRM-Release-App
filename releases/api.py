@@ -8,6 +8,10 @@ Admins:   POST /api/admin/releases/parse (read a .docx or .csv, save nothing), P
           and the edit endpoints below; POST /api/admin/releases/<id>/items/import adds a CSV's changes to a version. Every edit returns the whole updated release.
           GET /api/admin/releases/<id>/notes-file and POST /api/admin/releases/<id>/email: one release's notes as a
           Word document, downloaded or emailed as an attachment, with its approved changes only.
+          GET /api/admin/releases/<id>/code-changes?key=CT-1: the files changed for a Jira issue of the version, with the
+          lines before and after, read live from its commits; .../code-changes/file (key repeated, lines=1) as a Word document.
+          POST /api/admin/email-files keeps a picture or video for an email, which attaches it or links to it
+          (GET /api/public/email-files/<token>, for whoever has the link).
           GET/POST /api/admin/email-logos, DELETE .../<id> and GET .../<id>/image: the logos an email can have on top.
           POST /api/admin/release-items/<id>/approval and /api/admin/releases/<id>/approval {approved} (super admins): approve one
           change or all of them, or move them back to draft.
@@ -18,15 +22,17 @@ Products: GET /api/products (signed in; the header's product and client pickers)
           is about the product or client of the request (products.from_request).
 """
 import logging
+import mimetypes
 import re
 import smtplib
 from pathlib import Path
 
 from django.conf import settings
 from django.db import IntegrityError, transaction
-from django.db.models import Max
+from django.db.models import Count, Max
 from django.http import FileResponse, Http404, HttpResponse, StreamingHttpResponse
 from django.utils import timezone
+from django.utils.http import content_disposition_header
 from rest_framework import exceptions, serializers, status
 from rest_framework.decorators import api_view, parser_classes, permission_classes, throttle_classes
 from rest_framework.parsers import FormParser, MultiPartParser
@@ -40,13 +46,14 @@ from accounts.authentication import BearerTokenAuthentication
 from config.api import (AiThrottle, AssistantThrottle, CamelCaseJSONParser, CanOpen, IsAdmin, IsSignedIn, IsSuperAdmin, NotFound,
                         PublicReadThrottle, bad_request, not_found)
 from config.mail import delivery_mode
-from integrations import release_generator, release_sync, scope
+from integrations import code_changes, release_generator, release_sync, scope
+from integrations.http import IntegrationError
 from integrations.models import ROBOT_MENU
 
 from . import access, products
 from .models import CATEGORY_ORDER, Category, EmailContact, EmailLogo, EmailTemplate, Product, ReleaseImage, ReleaseItem, ReleaseUpload, ReleaseVersion, Status
 from .models import new_public_key as new_key
-from .services import ai_assistant, app_assistant, image_store, release_docx, release_email, sensitive
+from .services import ai_assistant, app_assistant, code_changes_docx, email_links, file_check, image_store, release_docx, release_email, sensitive
 from .services.csv_parser import NO_VERSION, CsvParseError, parse_csv
 from .services.docx_parser import MAX_BYTES, DocxParseError, parse_docx
 from .services.latest import refresh_latest
@@ -57,10 +64,12 @@ log = logging.getLogger(__name__)
 MAX_IMAGES = 40
 MAX_RECIPIENTS = 20
 MAX_LOGOS, MAX_LOGO_BYTES = 50, 1024 * 1024
-# Files an admin attaches to a release notes email, besides the notes themselves.
-MAX_EMAIL_FILES, MAX_EMAIL_FILES_BYTES = 5, 15 * 1024 * 1024
+# Files an admin adds to a release notes email, besides the notes themselves: documents and pictures here; pictures and
+# videos that may go as links are uploaded one by one first (email_file_add). release_email.pack limits their size.
+MAX_EMAIL_FILES = 10
 EMAIL_FILE_TYPES = {".pdf", ".doc", ".docx", ".xls", ".xlsx", ".csv", ".ppt", ".pptx", ".txt", ".png", ".jpg", ".jpeg",
                     ".gif", ".zip"}
+EMAIL_PICTURES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif"}
 VERSION_PATTERN = r"^[0-9A-Za-z][0-9A-Za-z._-]*$"
 EXISTING_VERSION = ("{product} version {version} already exists. An upload can only add a new version: edit, add or delete its "
                     "changes on the Release Notes page, or delete the whole version first and upload it again.")
@@ -69,6 +78,8 @@ EXISTING_VERSION = ("{product} version {version} already exists. An upload can o
 HIDDEN_VERSION = ("{product} version {version} is hidden because its release branch was removed, and its saved notes are kept. "
                   "Only a super admin can publish it again (that replaces the saved notes), or add the branch back on "
                   "the Repositories page to show them.")
+ARCHIVED_VERSION = ("{product} version {version} is archived, so it can't be published again. Restore it on Settings → "
+                    "Archive versions to show and edit it.")
 
 
 # ---- Signed in: every user who has signed in reads the release notes ----
@@ -120,7 +131,7 @@ def release_by_version(request, version):
 def _signed_in_user(request):
     """From the Django session (what an <img> tag sends) or the app's Bearer token; None when not signed in."""
     if request.user.is_authenticated:
-        return request.user
+        return None if request.user.must_change_password else request.user
     try:
         found = BearerTokenAuthentication().authenticate(request)
     except exceptions.APIException:
@@ -169,21 +180,26 @@ def _file_chunks(path, first: int, length: int, chunk_size: int = 64 * 1024):
 
 
 def _image_response(request, image_id, cache_control: str):
-    """The screenshot or video file. Range requests get 206 and that part only: browsers need it to play videos."""
+    """The screenshot or video file."""
     image = ReleaseImage.objects.filter(pk=image_id).first()
     path = image_store.path_for(image.file_name) if image else None
     if path is None:
         raise Http404("Image not found.")
+    return _media_response(request, path, image.content_type, cache_control)
+
+
+def _media_response(request, path, content_type: str, cache_control: str):
+    """A stored picture or video. Range requests get 206 and that part only: browsers need it to play videos."""
     size = path.stat().st_size
     byte_range = _byte_range(request.headers.get("Range", ""), size) if size else None
     if byte_range:
         first, last = byte_range
         response = StreamingHttpResponse(_file_chunks(path, first, last - first + 1), status=206,
-                                         content_type=image.content_type)
+                                         content_type=content_type)
         response["Content-Range"] = f"bytes {first}-{last}/{size}"
         response["Content-Length"] = str(last - first + 1)
     else:
-        response = FileResponse(open(path, "rb"), content_type=image.content_type)
+        response = FileResponse(open(path, "rb"), content_type=content_type)
     response["Accept-Ranges"] = "bytes"
     response["Cache-Control"] = cache_control
     response["X-Content-Type-Options"] = "nosniff"
@@ -266,15 +282,38 @@ def public_release_image(request, image_id):
     if hidden:
         images = images.exclude(release_version__version__in=hidden)
     image = images.select_related("release_item").first()
-    if image is None:
-        raise Http404("Image not found.")
-    if image.release_item_id is not None:
-        shown = image.release_item.approved and not sensitive.unchecked(image.release_item)
-    else:
-        shown = ReleaseItem.objects.filter(release_version_id=image.release_version_id, approved=True).exists()
-    if not shown:
+    if image is None or not _is_approved(image):
         raise Http404("Image not found.")
     return _image_response(request, image_id, "public, max-age=86400")
+
+
+def _is_approved(image: ReleaseImage) -> bool:
+    """A screenshot of an approved change, or the gallery of a version with one."""
+    if image.release_item_id is not None:
+        return image.release_item.approved and not sensitive.unchecked(image.release_item)
+    return ReleaseItem.objects.filter(release_version_id=image.release_version_id, approved=True).exists()
+
+
+def email_linked_file(request, token):
+    """The picture or video a release notes email links to (services/email_links.py), for whoever has the link: no sign-in,
+    also while the public page is off. A screenshot of the release notes opens only while it is still approved there;
+    archiving its version doesn't end links already sent."""
+    try:
+        found = email_links.read(token)
+        if "r" in found:
+            image = ReleaseImage.objects.select_related("release_version", "release_item").filter(pk=found["r"]).first()
+            path = image_store.path_for(image.file_name) if image else None
+            if path is None or not _is_approved(image) \
+                    or image.release_version.version in scope.replaceable_versions(image.release_version.product_id):
+                raise email_links.LinkError("No longer shown.")
+            found = {"path": path, "name": path.name, "contentType": image.content_type}
+    except email_links.LinkError:
+        return HttpResponse("This link has ended or isn't valid. Ask the person who sent the email for a new one.",
+                            status=404, content_type="text/plain")
+    response = _media_response(request, found["path"], found["contentType"], "private, max-age=3600")
+    response["Content-Disposition"] = content_disposition_header(False, found["name"])
+    response["X-Robots-Tag"] = "noindex"
+    return response
 
 
 # ---- Shared helpers ----
@@ -381,7 +420,7 @@ def parse_upload(request):
         raise bad_request(str(exc))
     product = products.from_request(request)
     existing = parsed.version is not None and ReleaseVersion.objects.filter(product=product, version=parsed.version).exists() \
-        and parsed.version not in scope.hidden_versions(product.id)
+        and parsed.version not in scope.replaceable_versions(product.id)
     return Response({
         "fileName": upload.name,
         "version": parsed.version,
@@ -427,7 +466,10 @@ def publish(request):
     existing = EXISTING_VERSION.format(product=product.label, version=body["version"])
     old = None
     if ReleaseVersion.objects.filter(product=product, version=body["version"]).exists():
-        if body["version"] not in scope.hidden_versions(product.id):
+        if body["version"] in scope.archived_versions(product.id):
+            detail = ARCHIVED_VERSION.format(product=product.label, version=body["version"])
+            return Response({"detail": detail}, status=status.HTTP_409_CONFLICT)
+        if body["version"] not in scope.replaceable_versions(product.id):
             return Response({"detail": existing}, status=status.HTTP_409_CONFLICT)
         if not request.user.is_super_admin:  # replacing deletes the saved notes, as deleting a version does
             detail = HIDDEN_VERSION.format(product=product.label, version=body["version"])
@@ -442,6 +484,7 @@ def publish(request):
                 release_sync.forget_removed(old)
                 old.delete()
             scope.show_version(product.id, body["version"])
+            scope.restore_version(product.id, body["version"])  # left by a deleted version of that number
             release = ReleaseVersion.objects.create(product=product, version=body["version"],
                                                     release_date=body["release_date"], description="", latest=False)
             release.description = body["summary"].strip()
@@ -554,6 +597,7 @@ def _delete_release(request, release):
         count = release.images.count()
         record(request, audit.RELEASE_DELETE, request.user, target=str(release), details=f"deleted with {count} screenshots")
         release_sync.forget_removed(release)
+        scope.restore_version(release.product_id, release.version)
         unlinked = release_generator.unlink_version(release.product, release.version)
         if unlinked:
             record(request, audit.INTEGRATION_SCOPE, request.user, target=str(release),
@@ -561,6 +605,45 @@ def _delete_release(request, release):
         release.delete()  # items, screenshots (and their files) and upload history go with it
         refresh_latest(release.product)
     return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+def _versions_json(product) -> list[dict]:
+    """Every version of the product, archived ones too, newest first."""
+    archived, hidden = scope.archived_versions(product.id), scope.replaceable_versions(product.id)
+    found = ReleaseVersion.objects.filter(product_id=product.id).annotate(changes=Count("items")).order_by("-release_date", "-id")
+    return [{"id": r.id, "version": r.version, "releaseDate": r.release_date.isoformat(), "status": r.status,
+             "isLatest": r.latest, "changes": r.changes, "archived": r.version in archived,
+             "hiddenWithBranch": r.version in hidden} for r in found]
+
+
+@api_view(["GET"])
+@permission_classes([CanOpen("integrations")])
+def release_versions(request):
+    """Settings → Archive versions: the product's versions, and which are archived."""
+    return Response(_versions_json(products.from_request(request)))
+
+
+class ArchiveSerializer(serializers.Serializer):
+    archived = serializers.BooleanField()
+
+
+@api_view(["POST"])
+@permission_classes([CanOpen("integrations")])
+def archive_release(request, release_id):
+    """{archived}: true hides the version from every screen and keeps its notes; false shows it again. Answers the
+    product's versions."""
+    release = _get_release(release_id)
+    archived = _valid(ArchiveSerializer, request)["archived"]
+    with transaction.atomic():
+        if archived:
+            changed = scope.archive_version(release.product_id, release.version, request.user)
+        else:
+            changed = scope.restore_version(release.product_id, release.version)
+        if changed:
+            refresh_latest(release.product)  # an archived version is never the latest
+            record(request, audit.RELEASE_EDIT, request.user, target=str(release),
+                   details="archived" if archived else "restored from the archive")
+    return Response(_versions_json(release.product))
 
 
 @api_view(["POST"])
@@ -781,6 +864,57 @@ def release_notes_file(request, release_id):
     return response
 
 
+MAX_CODE_KEYS = 30
+
+
+def _code_changes(release: dict, keys: list[str]) -> list[dict]:
+    """code_changes.for_issues for Jira issues of this release; any other key is refused."""
+    keys = list(dict.fromkeys(k.strip().upper() for k in keys if k.strip()))
+    known = {(i.get("jiraId") or "").upper() for i in release["items"]}
+    if not keys:
+        raise bad_request("Choose a Jira issue.")
+    if len(keys) > MAX_CODE_KEYS:
+        raise bad_request(f"Choose at most {MAX_CODE_KEYS} Jira issues.")
+    wrong = [k for k in keys if k not in known]
+    if wrong:
+        raise bad_request(f"{', '.join(wrong)[:200]} isn't a change of version {release['version']} that can be used here.")
+    product = Product.objects.select_related("parent").get(pk=release["productId"])
+    try:
+        return code_changes.for_issues(product, release["version"], keys)
+    except code_changes.TooMany as exc:
+        raise bad_request(str(exc))
+    except IntegrationError as exc:
+        error = exceptions.APIException(str(exc))
+        error.status_code = exc.status
+        raise error
+
+
+def _code_document(release: dict, issues: list[dict], lines: bool) -> tuple[str, bytes, int]:
+    """(file name, document, values hidden in it)."""
+    titles = {(i.get("jiraId") or "").upper(): i["title"] for i in release["items"]}
+    data, hidden = code_changes_docx.build(product=release["productName"], version=release["version"], issues=issues,
+                                           titles=titles, lines=lines)
+    return release_email.file_name(release).replace("release-notes", "code-changes"), data, hidden
+
+
+@api_view(["GET"])
+@permission_classes([CanOpen("commits")])
+def release_code_changes(request, release_id):
+    """Source code, so for admins who have the Commits page only."""
+    return Response(_code_changes(_release_or_404(pk=release_id), [request.query_params.get("key") or ""])[0])
+
+
+@api_view(["GET"])
+@permission_classes([CanOpen("commits")])
+def release_code_changes_file(request, release_id):
+    release = _release_or_404(pk=release_id)
+    issues = _code_changes(release, request.query_params.getlist("key"))
+    name, data, _ = _code_document(release, issues, request.query_params.get("lines") == "1")
+    response = HttpResponse(data, content_type=release_docx.MIME_TYPE)
+    response["Content-Disposition"] = f'attachment; filename="{name}"'
+    return response
+
+
 class ReleaseEmailSerializer(serializers.Serializer):
     to = serializers.ListField(child=serializers.EmailField(max_length=191), min_length=1, max_length=MAX_RECIPIENTS)
     cc = serializers.ListField(child=serializers.EmailField(max_length=191), required=False, default=list,
@@ -789,33 +923,99 @@ class ReleaseEmailSerializer(serializers.Serializer):
     logo = serializers.IntegerField(required=False, allow_null=True, default=None)  # an EmailLogo id
     align = serializers.ChoiceField(choices=["left", "center", "right"], default="left")  # where the logo goes
     notes = serializers.BooleanField(default=False)  # attach the release notes document
+    # Attach the files changed for these Jira issues; diff: with the lines before and after.
+    code = serializers.ListField(child=serializers.CharField(max_length=60), required=False, default=list, max_length=MAX_CODE_KEYS)
+    diff = serializers.BooleanField(default=False)
+    # Pictures and videos uploaded for this email: the tokens email_file_add answered with.
+    media = serializers.ListField(child=serializers.CharField(max_length=1000), required=False, default=list, max_length=MAX_EMAIL_FILES)
 
 
 def email_files(request) -> list[tuple[str, bytes, str]]:
-    """The files attached to the email form (multipart "files"), checked: at most MAX_EMAIL_FILES, MAX_EMAIL_FILES_BYTES
-    together, only EMAIL_FILE_TYPES. Names are reduced to their last part."""
+    """The files attached to the email form (multipart "files"), checked: at most MAX_EMAIL_FILES, only
+    EMAIL_FILE_TYPES, the content what the name says and nothing in it that runs (services/file_check.py).
+    Names are reduced to their last part."""
     uploads = request.FILES.getlist("files") if hasattr(request, "FILES") else []
     if len(uploads) > MAX_EMAIL_FILES:
         raise bad_request(f"Attach at most {MAX_EMAIL_FILES} files.")
-    if sum(f.size for f in uploads) > MAX_EMAIL_FILES_BYTES:
-        raise bad_request(f"The attachments are larger than {MAX_EMAIL_FILES_BYTES // (1024 * 1024)} MB together.")
+    if sum(f.size for f in uploads) > release_email.MAX_ATTACHED_BYTES:  # before reading them
+        raise bad_request(f"The attached documents are larger than {release_email.MAX_ATTACHED_BYTES // (1024 * 1024)} MB together.")
     files = []
     for upload in uploads:
         name = re.sub(r"[\\/\r\n\t\x00]", "_", upload.name.replace("\\", "/").rsplit("/", 1)[-1]).strip()[:150] or "file"
-        if Path(name).suffix.lower() not in EMAIL_FILE_TYPES:
+        suffix = Path(name).suffix.lower()
+        if suffix not in EMAIL_FILE_TYPES:
             raise bad_request(f"{name}: this kind of file can't be attached. Allowed: "
                               f"{', '.join(sorted(t[1:] for t in EMAIL_FILE_TYPES))}.")
-        files.append((name, upload.read(), upload.content_type or "application/octet-stream"))
+        data = upload.read()
+        content_type = EMAIL_PICTURES.get(suffix)
+        try:
+            if content_type is None:
+                file_check.check_attachment(name, suffix, data)
+            elif image_store.sniff(data) != content_type:
+                raise bad_request(f"{name}: the file is damaged, or isn't really a {suffix[1:]} picture.")
+            else:
+                data = file_check.clean_media(data, content_type)
+        except file_check.FileCheckError as exc:
+            raise bad_request(str(exc) if content_type is None else f"{name}: {exc}")
+        files.append((name, data, content_type or mimetypes.guess_type(name)[0] or "application/octet-stream"))
     return files
 
 
-def _built_email(request, release: dict, files=(), logo: dict | None = None):
+@api_view(["POST"])
+@permission_classes([IsAdmin])
+@parser_classes([MultiPartParser, FormParser])
+def email_file_add(request):
+    """Upload one picture or video ("file") for an email: checked and kept for EMAIL_LINK_DAYS. Answers {token, name, size,
+    contentType}; the email is then sent with the token in "media". One at a time, so a request stays under the server's
+    limit however many there are."""
+    upload = request.FILES.get("file")
+    if upload is None:
+        raise bad_request("Choose a picture or video.")
+    try:
+        added = email_links.add(upload.read(image_store.MAX_UPLOAD_BYTES + 1), upload.name or "")
+    except image_store.ImageError as exc:
+        raise bad_request(f"{email_links.clean_name(upload.name or '', upload.name or '')}: {exc}")
+    return Response(added, status=status.HTTP_201_CREATED)
+
+
+def _packed(request, release: dict, logo: dict | None) -> dict:
+    """What this email attaches and links to (release_email.pack)."""
+    body, files, media = _valid(ReleaseEmailSerializer, request), email_files(request), []
+    for token in dict.fromkeys(body["media"]):
+        try:
+            found = email_links.read(token)
+        except email_links.LinkError:
+            found = {}
+        if "path" not in found:
+            raise bad_request("A picture or video added to this email is no longer kept: remove it and add it again.")
+        media.append({"token": token, **found})
+    if len(files) + len(media) > MAX_EMAIL_FILES:
+        raise bad_request(f"Add at most {MAX_EMAIL_FILES} files.")
+    code = None
+    if body["code"]:
+        if not can_open(request.user, "commits"):
+            raise exceptions.PermissionDenied(CanOpen("commits").message)
+        issues = _code_changes(release, body["code"])
+        empty = [i["key"] for i in issues if not i["files"]]
+        if empty:
+            raise bad_request(f"No changed files were found for {', '.join(empty)}: remove it from the code changes.")
+        name, data, hidden = _code_document(release, issues, body["diff"])
+        files.append((name, data, release_docx.MIME_TYPE))
+        code = {"name": name, "lines": body["diff"], "hidden": hidden,
+                "issues": [{"key": i["key"], "files": [f["path"] for f in i["files"]]} for i in issues]}
+    try:
+        return {**release_email.pack(release, notes=body["notes"], files=files, media=media, logo=logo), "code": code}
+    except release_email.TooLarge as exc:
+        raise bad_request(str(exc))
+
+
+def _built_email(request, release: dict, packed: dict, logo: dict | None = None):
     """The email the form describes, as it is sent (email_release) or only shown (email_preview)."""
     body = _valid(ReleaseEmailSerializer, request)
     to = list(dict.fromkeys(a.lower() for a in body["to"]))
     cc = [a for a in dict.fromkeys(a.lower() for a in body["cc"]) if a not in to]
-    return release_email.build_email(release, to=to, cc=cc, message=body["message"], logo=logo, notes=body["notes"],
-                                     reply_to=getattr(request.user, "email", None), files=files)
+    return release_email.build_email(release, to=to, cc=cc, message=body["message"], logo=logo, packed=packed,
+                                     reply_to=getattr(request.user, "email", None))
 
 
 def _chosen_logo(request) -> dict | None:
@@ -836,30 +1036,34 @@ def _chosen_logo(request) -> dict | None:
 
 @api_view(["POST"])
 @permission_classes([IsAdmin])
+@parser_classes([CamelCaseJSONParser, MultiPartParser, FormParser])
 def email_preview(request, release_id):
-    """JSON {to, cc, message, logo, align, notes}: the email as it would be sent and its document's text. Sends nothing. The sender's own
-    attachments aren't uploaded for it: the page lists them."""
+    """The same request as email_release: the email as it would be sent, what it attaches and links to, and its
+    document's text. Sends nothing."""
     release = _approved_release(release_id)
     logo = _chosen_logo(request)
-    notes = _valid(ReleaseEmailSerializer, request)["notes"]
+    packed = _packed(request, release, logo)
+    message = _valid(ReleaseEmailSerializer, request)["message"]
     shown = logo and {**_logo_json(logo["id"], logo["name"]), "width": logo["size"][0], "height": logo["size"][1],
                       "align": logo["align"]}
-    return Response({**release_email.preview(release, _built_email(request, release, logo=logo), notes), "logo": shown,
-                     "delivery": delivery_mode()})
+    return Response({**release_email.preview(release, _built_email(request, release, packed, logo), message, packed), "logo": shown,
+                     "code": packed["code"], "delivery": delivery_mode()})
 
 
 @api_view(["POST"])
 @permission_classes([IsAdmin])
 @parser_classes([CamelCaseJSONParser, MultiPartParser, FormParser])
 def email_release(request, release_id):
-    """JSON {to, cc, message, logo, align, notes}, or multipart with the same fields (to / cc repeated) and "files" to attach."""
+    """JSON {to, cc, message, logo, align, notes, media}, or multipart with the same fields (to / cc / media repeated) and
+    "files" to attach. media: tokens from email_file_add."""
     release = _approved_release(release_id)
-    files = email_files(request)
     logo = _chosen_logo(request)
-    email = _built_email(request, release, files, logo)
+    packed = _packed(request, release, logo)
+    files, links = [name for name, _, _ in packed["files"]], [link["name"] for link in packed["links"]]
+    email = _built_email(request, release, packed, logo)
     to, cc, user = email.to, email.cc, request.user
     notes = release_email.file_name(release) if _valid(ReleaseEmailSerializer, request)["notes"] else None
-    if not (email.body.strip() or notes or files):
+    if not (email.body.strip() or notes or files):  # links are in the body
         raise bad_request("The email is empty: type a message, or attach the release notes or a file.")
     mode = delivery_mode()
     target = f"{release['productName']} {release['version']}"
@@ -869,15 +1073,20 @@ def email_release(request, release_id):
         # The reason is logged for the server admin; the browser gets a message without server details.
         log.warning("Release notes email for %s failed: %s: %s", target, type(exc).__name__, exc)
         record(request, audit.RELEASE_EMAIL, user, target=target, details=f"failed ({type(exc).__name__})")
-        return Response({"detail": "The mail server didn't accept the email. Check the SMTP settings; "
-                                   "the server log has the reason."}, status=status.HTTP_502_BAD_GATEWAY)
+        if getattr(exc, "smtp_code", None) == 552:  # over the server's own size limit
+            detail = "The mail server says this email is too large. Attach fewer or smaller files."
+        else:
+            detail = "The mail server didn't accept the email. Check the SMTP settings; the server log has the reason."
+        return Response({"detail": detail}, status=status.HTTP_502_BAD_GATEWAY)
     record(request, audit.RELEASE_EMAIL, user, target=target,
            details=(f"{mode}: to {', '.join(to)}" + (f"; cc {', '.join(cc)}" if cc else "")
                     + (f"; {notes}" if notes else "; without the release notes document")
-                    + (f"; files {', '.join(name for name, _, _ in files)}" if files else "")
+                    + (f"; files {', '.join(files)}" if files else "")
+                    + (f"; code of {', '.join(i['key'] for i in packed['code']['issues'])}" if packed["code"] else "")
+                    + (f"; links {', '.join(links)}" if links else "")
                     + (f"; logo {logo['name']}" if logo else ""))[:1000])
     return Response({"delivery": mode, "recipients": to + cc, "attachment": notes,
-                     "files": [name for name, _, _ in files]})
+                     "files": files, "links": links})
 
 
 # ---- Products: the header's picker (anyone), added and removed by admins ----

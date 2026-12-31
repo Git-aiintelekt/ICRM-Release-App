@@ -5,6 +5,7 @@ the run are deleted. Run:
     .venv\\Scripts\\python manage.py shell -c "exec(open('scripts/smoke_api.py', encoding='utf-8').read())"
 """
 import base64
+import tempfile
 from pathlib import Path
 
 from django.conf import settings
@@ -14,6 +15,7 @@ from django.test import Client, override_settings
 from accounts.models import AppUser
 from accounts.tokens import create_reset_token, create_signup_token, create_token
 from releases.models import ReleaseVersion
+from releases.sample_media import mp4 as sample_mp4
 from releases.services.latest import version_key
 
 PNG = base64.b64decode(
@@ -150,7 +152,7 @@ try:
         from django.core.files.uploadedfile import SimpleUploadedFile
         body = check("add screenshot to item", admin.post(f"/api/admin/releases/{rid}/images", {"file": SimpleUploadedFile("s.png", PNG), "caption": "Item shot", "itemId": str(item_id)}), 201)
         image_id = next(i for i in body["items"] if i["id"] == item_id)["images"][0]["id"]
-        mp4 = b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 100
+        mp4 = sample_mp4()
         body = check("add video to gallery", admin.post(f"/api/admin/releases/{rid}/images", {"file": SimpleUploadedFile("v.mp4", mp4)}), 201)
         video = next(i for i in body["images"] if i["contentType"] == "video/mp4")
         clip = admin.get(video["url"], HTTP_RANGE="bytes=0-7")
@@ -158,6 +160,15 @@ try:
         assert b"".join(clip.streaming_content) == mp4[:8]  # read to the end, which also closes the file
         check("delete video", admin.delete(f"/api/admin/release-images/{video['id']}"), 200)
         check("reject non-image upload -> 400",admin.post(f"/api/admin/releases/{rid}/images", {"file": SimpleUploadedFile("s.png", b"not an image")}), 400)
+        check("reject a fake video -> 400", admin.post(f"/api/admin/releases/{rid}/images", {"file": SimpleUploadedFile("v.mp4", mp4[:16] + b"MZ")}), 400)
+        # A video for an email: whoever has its link opens it without signing in.
+        with tempfile.TemporaryDirectory() as email_dir, override_settings(EMAIL_FILE_DIR=email_dir):
+            added = check("add video for an email", admin.post("/api/admin/email-files", {"file": SimpleUploadedFile("v.mp4", mp4)}), 201)
+            check("add video for an email, non-admin -> 403", plain.post("/api/admin/email-files", {"file": SimpleUploadedFile("v.mp4", mp4)}), 403)
+            linked = anon.get(f"/api/public/email-files/{added['token']}")
+            check("emailed link, signed out", linked, 200)
+            assert b"".join(linked.streaming_content) == mp4
+            check("changed emailed link -> 404", anon.get(f"/api/public/email-files/{added['token']}x"), 404)
         check("edit caption", admin.patch(f"/api/admin/release-images/{image_id}", {"caption": "New caption"}, content_type=J), 200)
         check("delete screenshot", admin.delete(f"/api/admin/release-images/{image_id}"), 200)
         check("delete item", admin.delete(f"/api/admin/release-items/{item_id}"), 200)

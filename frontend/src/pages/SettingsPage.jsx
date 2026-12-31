@@ -2,6 +2,7 @@ import { Fragment, useCallback, useEffect, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { downloadAuditLogCsv, getAuditLog, getUsers, updateUserAccess } from '../services/adminSettingsService';
 import { IntroText, PageIntro } from '../components/PageIntro';
+import ArchiveVersions from '../components/ArchiveVersions';
 import EmailLogosTab from '../components/EmailLogos';
 import IntegrationsTab from '../components/IntegrationsTab';
 import MenuTab from '../components/MenuTab';
@@ -426,12 +427,13 @@ const TABS = [
   { id: 'audit', label: 'Audit log' },
   { id: 'products', label: 'Products' },
   { id: 'integrations', label: 'Integrations' },
+  { id: 'archive', label: 'Archive versions', area: 'integrations' }, // comes with the Integrations tab
   { id: 'menu', label: 'Menu' },
   { id: 'logos', label: 'Email logos' },
   { id: 'server', label: 'Server settings' },
 ];
 // Admins open only the tabs a super admin gave them; the server refuses them the rest too.
-const tabsOf = (user) => TABS.filter((item) => canOpen(user, item.id));
+const tabsOf = (user) => TABS.filter((item) => canOpen(user, item.area ?? item.id));
 
 const tabFromHash = (hash, tabs) => (tabs.find((item) => item.id === hash.slice(1)) ?? tabs[0]).id;
 
@@ -457,7 +459,7 @@ function SettingsPage() {
       <PageIntro title="Settings">
         <IntroText>
           {user?.isSuperAdmin
-            ? 'Choose each user\'s role and which products and clients they see, review who signed in and what they opened, manage products and clients, check the Jira, Bitbucket and GitHub connections, and choose which pages the menu shows, and keep the logos for emails.'
+            ? 'Choose each user\'s role and which products and clients they see, review who signed in and what they opened, manage products and clients, check the Jira, Bitbucket and GitHub connections, archive old versions, choose which pages the menu shows, and keep the logos for emails.'
             : 'The settings a super admin gave you. For another tab, ask a super admin (Users & access).'}
         </IntroText>
       </PageIntro>
@@ -483,6 +485,7 @@ function SettingsPage() {
         {tab === 'audit' && <AuditTab />}
         {tab === 'products' && <ProductsTab />}
         {tab === 'integrations' && <IntegrationsTab />}
+        {tab === 'archive' && <ArchiveVersions />}
         {tab === 'menu' && <MenuTab />}
         {tab === 'logos' && <EmailLogosTab />}
         {tab === 'server' && <ServerSettings />}

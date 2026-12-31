@@ -2,7 +2,7 @@
 (see models.IntegrationScope)."""
 from django.core.cache import cache
 
-from .models import (BRANCH, CLIENT_KINDS, FIX_VERSION, HIDDEN_VERSION, JIRA_PROJECT, MENU_HIDDEN, REMOVED_ISSUE, REPOSITORY, REPOSITORY_HIDDEN,
+from .models import (ARCHIVED_VERSION, BRANCH, CLIENT_KINDS, FIX_VERSION, HIDDEN_VERSION, JIRA_PROJECT, MENU_HIDDEN, REMOVED_ISSUE, REPOSITORY, REPOSITORY_HIDDEN,
                      VERSION_START, IntegrationScope)
 
 _EXTRAS_KEY = "integrations:scope-extras"
@@ -41,9 +41,34 @@ def version_key(product_id, version) -> str:
 
 
 def hidden_versions(product_id) -> set[str]:
-    """The product's versions that no screen shows, because their last linked release branch was removed."""
-    keys = IntegrationScope.objects.filter(kind=HIDDEN_VERSION, repository__startswith=f"{product_id}:")
+    """The product's versions that no screen shows: their last linked release branch was removed, or they are archived."""
+    return _versions(product_id, HIDDEN_VERSION, ARCHIVED_VERSION)
+
+
+def archived_versions(product_id) -> set[str]:
+    return _versions(product_id, ARCHIVED_VERSION)
+
+
+def replaceable_versions(product_id) -> set[str]:
+    """Hidden with their branch and not archived: these count as not published, so a new publish may replace them."""
+    return hidden_versions(product_id) - archived_versions(product_id)
+
+
+def _versions(product_id, *kinds) -> set[str]:
+    keys = IntegrationScope.objects.filter(kind__in=kinds, repository__startswith=f"{product_id}:")
     return {key.split(":", 1)[1] for key in keys.values_list("repository", flat=True)}
+
+
+def archive_version(product_id, version, user=None) -> bool:
+    """Whether it wasn't archived yet."""
+    return IntegrationScope.objects.get_or_create(kind=ARCHIVED_VERSION, repository=version_key(product_id, version),
+                                                  value="archived", defaults={"added_by": user})[1]
+
+
+def restore_version(product_id, version) -> bool:
+    """Whether it was archived."""
+    return IntegrationScope.objects.filter(kind=ARCHIVED_VERSION,
+                                           repository=version_key(product_id, version)).delete()[0] > 0
 
 
 def hide_version(product_id, version, branch: str, user=None) -> None:
@@ -68,8 +93,8 @@ def current() -> dict:
     projects: list[str] = []
     version_starts: dict[str, str] = {}
     entries = []
-    # Removed issues and hidden versions belong to releases and client rules to clients (client_rules.py), not to the screens.
-    for row in IntegrationScope.objects.exclude(kind__in=(REMOVED_ISSUE, HIDDEN_VERSION, *CLIENT_KINDS)):
+    # Removed issues, hidden and archived versions belong to releases and client rules to clients (client_rules.py), not to the screens.
+    for row in IntegrationScope.objects.exclude(kind__in=(REMOVED_ISSUE, HIDDEN_VERSION, ARCHIVED_VERSION, *CLIENT_KINDS)):
         if row.kind == BRANCH:
             branches.setdefault(row.repository, []).append(row.value)
         elif row.kind == FIX_VERSION:

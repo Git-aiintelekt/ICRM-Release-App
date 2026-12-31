@@ -10,7 +10,7 @@ const validRepository = (name) => (name.includes('/') ? GITHUB_RE.test(name) : S
 
 // The version of a release branch: 'release/icrm_release_10_8_5_08102025' -> '10.8.5' (release_generator.BRANCH_RE).
 const releaseVersion = (name) =>
-  name.match(/^release\/icrm_release_(\d+(?:_\d+)*)_(?:\d{8}|\d{6})$/)?.[1].split('_').map(Number).join('.') ?? null;
+  name.match(/^release\/[A-Za-z][A-Za-z0-9-]*_release_(\d+(?:_\d+)*)_(?:\d{8}|\d{6})$/)?.[1].split('_').map(Number).join('.') ?? null;
 
 // Runs an add / remove call, then tells the page to reload the integration status.
 function useScopeRun(onChange) {

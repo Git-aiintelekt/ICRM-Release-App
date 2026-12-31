@@ -16,7 +16,7 @@ const PR_STATES = [
 ];
 const BRANCH_RE = /^[A-Za-z0-9._/-]+$/;
 // release/icrm_release_10_9_0_18122025 -> [10, 9, 0]; other branch names have no version.
-const RELEASE_VERSION_RE = /icrm_release_(\d+(?:_\d+)*)_(?:\d{8}|\d{6})$/;
+const RELEASE_VERSION_RE = /_release_(\d+(?:_\d+)*)_(?:\d{8}|\d{6})$/;
 
 function releaseVersion(name) {
   const match = RELEASE_VERSION_RE.exec(name);
@@ -265,7 +265,7 @@ function CommitsPage({ search = '' }) {
                     <input
                       className="input"
                       type="search" autoComplete="off"
-                      placeholder="e.g. icrm_release_10_9_0"
+                      placeholder="e.g. release_10_9_0"
                       value={branchInput}
                       maxLength={200}
                       onChange={(event) => setBranchInput(event.target.value)}

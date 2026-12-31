@@ -92,6 +92,7 @@ DATE_RE = re.compile(
 )
 MONTH_YEAR_RE = re.compile(rf"\b((?:{MONTHS})[a-z]*)\.?\s+(\d{{4}})\b", re.I)
 MAX_BYTES = 10 * 1024 * 1024
+MAX_XML_BYTES = 50 * 1024 * 1024  # unpacked: a small zip can hold gigabytes
 MAX_IMAGES = 40
 
 
@@ -175,6 +176,8 @@ class _Package:
             raise DocxParseError("The file is larger than 10 MB.")
         try:
             self.zip = zipfile.ZipFile(BytesIO(data))
+            if sum(e.file_size for e in self.zip.infolist() if e.filename.endswith((".xml", ".rels"))) > MAX_XML_BYTES:
+                raise DocxParseError("This Word document unpacks to too much text to read.")
             self.document = self.zip.read("word/document.xml")
         except (zipfile.BadZipFile, KeyError):
             raise DocxParseError("This is not a valid Word (.docx) document. Save older .doc files as .docx first.")
@@ -354,7 +357,7 @@ def parse_docx(data: bytes) -> ParsedDoc:
             except image_store.ImageError:
                 data_url = None
             if not data_url:
-                doc.warnings.append("Skipped a picture that isn't PNG, JPEG, GIF or WebP (or is over 5 MB).")
+                doc.warnings.append("Skipped a picture that isn't PNG, JPEG, GIF or WebP (or is over 10 MB).")
                 continue
             image = {"dataUrl": data_url, "caption": (caption or None) and caption[:255]}
             attach_to_item = section is None and seen_section and doc.items

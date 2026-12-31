@@ -5,7 +5,8 @@ import threading
 from django.conf import settings
 from django.contrib.auth import login as django_login
 from django.contrib.auth import logout as django_logout
-from django.core.cache import cache
+from django.contrib.auth.password_validation import validate_password
+from django.core.cache import caches
 from django.core.mail import send_mail
 from django.db import transaction
 from django.db.models import Count, Max
@@ -28,6 +29,7 @@ from .tokens import (create_reset_token, create_signup_token, create_token, read
                      revoke_all_tokens, revoke_token)
 
 log = logging.getLogger(__name__)
+cache = caches["security"]  # failed sign-ins per account
 
 EMAIL_PATTERN = r"^[^@\s]+@[^@\s]+\.[^@\s]+$"
 
@@ -94,9 +96,16 @@ class RegisterVerifySerializer(serializers.Serializer):
     code = serializers.RegexField(r"^[0-9]{6}$", error_messages={"invalid": "Enter the 6 digits from the email."})
 
 
+class NewPasswordField(serializers.CharField):
+    """At least 8 characters, and not one of the passwords guessed first (AUTH_PASSWORD_VALIDATORS)."""
+
+    def __init__(self):
+        super().__init__(min_length=8, max_length=200, trim_whitespace=False, validators=[validate_password])
+
+
 class RegisterSerializer(serializers.Serializer):
     signup_token = serializers.CharField(max_length=1000)
-    password = serializers.CharField(min_length=8, max_length=200, trim_whitespace=False)
+    password = NewPasswordField()
     display_name = serializers.CharField(max_length=150, required=False, allow_null=True, allow_blank=True)
 
 
@@ -106,12 +115,12 @@ class ForgotPasswordSerializer(serializers.Serializer):
 
 class ResetPasswordSerializer(serializers.Serializer):
     token = serializers.CharField(min_length=1, max_length=1000)
-    password = serializers.CharField(min_length=8, max_length=200, trim_whitespace=False)
+    password = NewPasswordField()
 
 
 class ChangePasswordSerializer(serializers.Serializer):
     current_password = serializers.CharField(min_length=1, max_length=200, trim_whitespace=False)
-    new_password = serializers.CharField(min_length=8, max_length=200, trim_whitespace=False)
+    new_password = NewPasswordField()
 
 
 def _valid(serializer_class, request):

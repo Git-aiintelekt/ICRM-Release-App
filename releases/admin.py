@@ -9,7 +9,7 @@ from audit import models as audit
 from audit.service import record
 
 from .models import Product, ProductRepository, ReleaseImage, ReleaseItem, ReleaseUpload, ReleaseVersion
-from .services import image_store
+from .services import file_check, image_store
 from .services.latest import refresh_latest
 
 
@@ -19,7 +19,7 @@ def _mark_edited(request, release: ReleaseVersion, details: str) -> None:
 
 
 class ScreenshotForm(forms.ModelForm):
-    upload = forms.FileField(required=False, help_text="PNG, JPEG, GIF or WebP, up to 5 MB.")
+    upload = forms.FileField(required=False, help_text="PNG, JPEG, GIF or WebP, up to 10 MB.")
 
     class Meta:
         model = ReleaseImage
@@ -31,11 +31,14 @@ class ScreenshotForm(forms.ModelForm):
         if upload:
             content = upload.read(image_store.MAX_IMAGE_BYTES + 1)
             if len(content) > image_store.MAX_IMAGE_BYTES:
-                raise forms.ValidationError("The screenshot is larger than 5 MB.")
+                raise forms.ValidationError("The screenshot is larger than 10 MB.")
             content_type = image_store.sniff(content)
             if content_type is None or image_store.is_video(content_type):  # videos: Release Notes page only
                 raise forms.ValidationError("Screenshots must be PNG, JPEG, GIF or WebP.")
-            data["upload_bytes"] = content
+            try:
+                data["upload_bytes"] = file_check.clean_media(content, content_type)
+            except file_check.FileCheckError as exc:
+                raise forms.ValidationError(str(exc)) from exc
         elif not self.instance.pk and self.has_changed():
             raise forms.ValidationError("Choose an image file to upload.")
         return data

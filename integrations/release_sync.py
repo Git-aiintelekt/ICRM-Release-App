@@ -2,7 +2,7 @@
 after publishing are added to the release notes by themselves, as drafts. The Refresh button on Release Notes does it
 at once (refresh_product).
 
-Whenever a product's releases are read (the Release Notes page, the public page), a background thread syncs them, at
+Every AUTO_SYNC_MINUTES (60) start_timer's thread syncs every product, so nobody has to open a page. Also, whenever a product's releases are read (the Release Notes page, the public page), a background thread syncs them, at
 most once per INTEGRATION_CACHE_SECONDS per product; the page answers at once and shows the new issues next time.
 For each published release whose release/ branch is in the scope, every Jira issue mentioned in the branch's version
 commits (the same commits Draft from Bitbucket reads) that the release doesn't have yet is added, whatever its Jira
@@ -18,8 +18,10 @@ or COMMIT:<fingerprint of the commit's title>).
 import hashlib
 import logging
 import threading
+import time
 from collections import defaultdict
 
+from django.conf import settings
 from django.core.cache import cache as django_cache
 from django.db import connections, transaction
 from django.db.models import Max
@@ -45,7 +47,7 @@ def removed_scope(product_id, version) -> str:
 
 def commit_mark(title: str) -> str:
     """How a commit without a Jira key is remembered: its title can be longer than the column."""
-    return "COMMIT:" + hashlib.sha1((title or "").strip().lower().encode()).hexdigest().upper()
+    return "COMMIT:" + hashlib.sha1((title or "").strip().lower().encode(), usedforsecurity=False).hexdigest().upper()
 
 
 def remember_removed(release: ReleaseVersion, key: str | None, title: str | None = None) -> None:
@@ -68,7 +70,6 @@ def _ran(product_id) -> str:
 
 def refresh_product(product) -> dict[str, list[str]]:
     """The Refresh button: read the branches and Jira again now, and wait for it. {version: changes added}."""
-    from django.conf import settings
     cache.invalidate()
     added = sync_product(product)
     django_cache.set(_ran(product.id), True, timeout=settings.INTEGRATION_CACHE_SECONDS)
@@ -77,7 +78,6 @@ def refresh_product(product) -> dict[str, list[str]]:
 
 def sync_in_background(product) -> bool:
     """Start a sync of the product's releases unless one ran within INTEGRATION_CACHE_SECONDS (or is running)."""
-    from django.conf import settings
     if product is None or not settings.RELEASE_BRANCH_SYNC:
         return False
     if not repos.any_configured():
@@ -97,6 +97,33 @@ def _run(product_id) -> None:
         log.exception("Syncing the releases of product %s from Bitbucket failed", product_id)
     finally:
         connections.close_all()  # this thread's database connection
+
+
+def sync_all() -> None:
+    """One round of the timer: every product, products before their clients; one that fails doesn't stop the others."""
+    if repos.any_configured():
+        products = Product.objects.order_by("parent_id", "id").values_list("id", flat=True)  # MySQL: no parent comes first
+        for product_id in list(products):
+            django_cache.set(_ran(product_id), True, timeout=settings.INTEGRATION_CACHE_SECONDS)
+            _run(product_id)
+
+
+def start_timer() -> bool:
+    """Called once by config/wsgi.py, so by the web server only and not by commands or tests."""
+    if not settings.RELEASE_BRANCH_SYNC or not settings.AUTO_SYNC_MINUTES:
+        return False
+    def rounds():
+        time.sleep(60)  # let the app start first
+        while True:
+            try:
+                sync_all()
+            except Exception:  # noqa: BLE001 - the database may be away: the next round tries again
+                log.exception("The hourly sync failed")
+            finally:
+                connections.close_all()
+            time.sleep(settings.AUTO_SYNC_MINUTES * 60)
+    threading.Thread(target=rounds, daemon=True, name="release-sync-timer").start()
+    return True
 
 
 def sync_product(product) -> dict[str, list[str]]:

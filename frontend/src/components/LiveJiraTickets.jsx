@@ -3,6 +3,8 @@ import { ApiState, JiraStatusBadge, Warnings } from './IntegrationUI';
 import { formatDateTime, formatNumber, useApi } from '../lib/integrationData';
 import { getJiraFilters, getJiraIssues } from '../services/integrationsService';
 import ClearCacheButton from './ClearCacheButton';
+import CodeChanges from './CodeChanges';
+import { useAuth } from '../context/AuthContext';
 import { getReleases } from '../services/releaseService';
 
 const ALL_TICKETS = 'all'; // ?release=all: every ticket in Jira (the Dashboard links here)
@@ -54,6 +56,8 @@ function useDebounced(value, delay = 350) {
 
 // Live Jira issues: search, filters, and token-based paging (Jira Cloud's search API pages with tokens).
 function LiveJiraTickets({ search }) {
+  const { user } = useAuth();
+  const [files, setFiles] = useState(null); // the ticket whose changed files are open
   const [filters, setFilters] = useState(() => initialFilters(search));
   const [pages, setPages] = useState({ key: '', tokens: [null], index: 0 });
   const q = useDebounced(filters.q.trim());
@@ -65,6 +69,9 @@ function LiveJiraTickets({ search }) {
   // client, the ones its Jira rules match), committed to a release branch or not.
   const allTickets = filters.release === ALL_TICKETS;
   const release = allTickets ? '' : versions.includes(filters.release) ? filters.release : versions[0] ?? '';
+
+  // Admins see the files changed for a ticket of a version; without a version nothing says which commits to read.
+  const releaseId = user?.isAdmin && release ? releases.data?.find((r) => r.version === release)?.id : null;
 
   const request = useMemo(
     () => ({
@@ -241,6 +248,7 @@ function LiveJiraTickets({ search }) {
                     <th scope="col">Assignee</th>
                     <th scope="col">Priority</th>
                     <th scope="col">Updated</th>
+                    {releaseId && <th scope="col">Code</th>}
                   </tr>
                 </thead>
                 <tbody>
@@ -266,6 +274,13 @@ function LiveJiraTickets({ search }) {
                       <td className="nowrap">{issue.assignee ?? 'Unassigned'}</td>
                       <td>{issue.priority ?? '—'}</td>
                       <td className="nowrap">{formatDateTime(issue.updated)}</td>
+                      {releaseId && (
+                        <td className="nowrap">
+                          <button type="button" className="edit-chip" onClick={() => setFiles(issue)} aria-label={`Files changed for ${issue.key}`}>
+                            Files changed
+                          </button>
+                        </td>
+                      )}
                     </tr>
                   ))}
                 </tbody>
@@ -288,6 +303,9 @@ function LiveJiraTickets({ search }) {
           </>
         )}
       </ApiState>
+      {files && releaseId && (
+        <CodeChanges releaseId={releaseId} jiraId={files.key} title={files.summary ?? ''} onClose={() => setFiles(null)} />
+      )}
     </div>
   );
 }

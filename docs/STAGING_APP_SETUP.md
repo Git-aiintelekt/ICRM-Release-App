@@ -19,8 +19,10 @@ Go to **Settings → Integrations → connection form**.
 | Bitbucket workspace | `abycjohn` (the same as the local app) |
 | Bitbucket account email | The same Atlassian email |
 | Bitbucket API token | A Bitbucket API token for that account, with read access to repositories and pull requests |
-| GitHub token | Only if GitHub repositories are used, as Rona does |
 | Anthropic API key | Leave empty: the robot assistant works without it |
+
+**GitHub repositories** (as Rona uses): below the form, under **GitHub accounts**, enter a repository's address and its
+token → **Connect**. One token per GitHub organisation or person.
 
 **Where to get the tokens:**
 

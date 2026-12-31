@@ -47,7 +47,7 @@ product (e.g. C360 – Citi), and builds them from the work that was actually sh
 | **Client** | A customer of a product with its own release notes, e.g. C360 – Citi. **Shared (all clients)** is the product itself. |
 | **Version** | One release, e.g. 10.9.0: released or **Coming soon**, with its changes. |
 | **Latest** | The released version with the highest number. |
-| **Release branch** | `release/icrm_release_<version>_<date>`, for every product, e.g. `release/icrm_release_10_9_0_18122025`: version 10.9.0, 18 December 2025 ([section 11](#release-branch-names-and-dates)). |
+| **Release branch** | `release/<project>_release_<version>_<date>`, with each project's own name, e.g. `release/cstore_release_1_0_0_30122026` or `release/icrm_release_10_9_0_18122025`: version 10.9.0, 18 December 2025 ([section 11](#release-branch-names-and-dates)). |
 | **Jira key** | The ticket's ID, e.g. `CS-6809`. Written at the start of a commit message, it links the commit to the ticket. |
 
 ## 2. The release process from start to finish
@@ -146,6 +146,7 @@ The home page (picture above): the release notes of the selected product or clie
 | **Edit release** | Change date, status (released / coming soon), summary, highlights, known issues, upgrade notes; add a change or changes from CSV; add screenshots or videos; **Delete version**. |
 | **Edit** / **Delete** next to a change | Change or remove that one change. A deleted change is never added back automatically. |
 | **Approve** / **Move to draft** next to a change | Super admins only. Every change starts as a **Draft**. Only **Approved** ones show on the public page and go into the Word document you download or email. |
+| **Files changed** next to a change with a Jira number | Lists the files changed for that Jira in this version, from its Bitbucket and GitHub commits. Click a file to see its lines of code before and after, side by side. It can be downloaded as a Word document: the list of files, or the files with code (for developers). Needs the Commits & Pull Requests page. |
 | **Approve all** (next to Email / download) | Super admins only. Approves every draft of the version at once. |
 | **Sensitive info** (red button in the menu) | Changes hidden because their text may hold a password, server address or customer details. Click it to check them: **Edit text** to remove it, or **It's safe, show it**. **Open in new page** shows them one by one, with **Previous** / **Next** and **Back to Release Notes**. "This Jira has more lines" means the text was cut at 2,000 characters: open the Jira for the rest. |
 | **Email / download** | Opens in a new browser tab: send the notes to a client, or download them ([section 12](#12-emailing-release-notes-to-a-client)). |
@@ -180,6 +181,7 @@ Live tickets from Jira, with filters: **Search** (key or text), **Status categor
 
 - **Release version:** one release's tickets (those in its release notes), or **All Jira tickets (any release)**:
   everything in the Jira projects, committed or not. For a client, "all" means the tickets its Jira rules match.
+- **Files changed** (admins, with a release version chosen): the files changed for that Jira, with the lines before and after.
 - **Clear cache & refresh** reads Jira again.
 - The **Imported** tab lists Jira issues from uploaded files.
 
@@ -229,6 +231,7 @@ A version that already exists is refused: edit it on Release Notes, or delete it
 | Branch name | What the app does |
 |---|---|
 | `release/icrm_release_10_9_0_18122025` | A release branch: listed as version 10.9.0, counted on the Dashboard, new tickets added automatically once published. |
+| `release/cstore_release_1_0_0_30122026` | The same for another project: any name of letters, digits and `-`. |
 | `icrm_release_10_9_0_18122025` (no `release/`) | Not listed as a version. Used only to compare with the next version; draft from it with **Or pick the branch yourself**. |
 | `icrm_release_10_9_0_18122025_bkp1` or any other name | Not a release branch. Can be picked by hand too. |
 
@@ -268,9 +271,9 @@ On Release Notes, the version → **Email / download** (admins). It opens in a n
 | **To**, **Cc** | Pick from the client's **saved addresses** (the **+** opens them: add several, remove), or type any address and press Enter. Each product or client has its own list. |
 | **Logo** | The **+** opens your logos: click one to show it at the top of this email, or add and remove logos (PNG, JPG or GIF, up to 1 MB; shared by all products). Then choose its **Position**: Left, Center or Right. The **×** beside it takes it off. |
 | **Message** | The text of the email; nothing is added to it. The **+** opens **saved messages** (shared by all products): use, add, edit, delete. |
-| **Attachments** | **Attach release notes** adds the approved changes as a Word document. **Attach files** adds up to 5 of your own files, 15 MB together (pdf, Word, Excel, PowerPoint, CSV, text, images, zip). Nothing is attached unless you attach it. |
+| **Attachments** | **Attach release notes** adds the approved changes as a Word document. **Attach files** adds up to 10 of your own files: documents (pdf, Word, Excel, PowerPoint, CSV, text, zip) 10 MB together, pictures up to 10 MB each, videos up to 25 MB each. Videos, and pictures that don't fit in 10 MB together, are sent as links. **Attach code changes** adds the files changed for the Jira issues you choose, as one Word document: only the list of files, or with their source code (for developers). Possible passwords and keys are shown as **[hidden]**, but the check can miss some: read the document before it goes to a client. Nothing is attached unless you attach it. |
 | **Preview email** | Shows the email exactly as it will be sent: From, To, Cc, subject, message, and what you attached, with the text of the release notes document if you attached it. **Back to edit** to change something, or **Send**. Nothing is sent before that. |
-| **Download Word document** | Downloads the release notes document: the approved changes, without links. |
+| **Download Word document** | Downloads the release notes document: the approved changes with their screenshots. A video is a **▶ Watch the video** link under its change: it opens in the browser without signing in, until the date beside it. |
 
 ![Preview email](images/user-guide/15-email-preview.png)
 
@@ -352,7 +355,7 @@ its release branch, not from the fix version. It doesn't change the Dashboard or
 1. **New product:** type a name → **Add**.
 2. **A client:** pick the product in the menu → **+** beside Client (or the product's card).
 3. **Repositories:** on the card, type a Bitbucket repository (`icrm-base-framework-master`) or a GitHub one
-   (`owner/name`) → **Add repository**. Without its own, a client uses the product's (**Shared**).
+   (`owner/name`) → **Add repository**. For another GitHub account, first connect it on **Settings → Integrations → GitHub accounts**. Without its own, a client uses the product's (**Shared**).
 4. **Which Jira issues are the client's** (if it shares the product's branch): whole Jira projects (e.g. CT),
    **Source Client** values, or single issues. Without rules, every issue on the branch is the client's.
    A ticket added under **Single issues** belongs to that client and leaves the product's other clients: with the whole project CS on PB, add Citi's two CS tickets to Citi, and PB gets the rest. If both need it, add it to both.

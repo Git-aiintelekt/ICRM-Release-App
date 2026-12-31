@@ -2295,6 +2295,32 @@ a.stat-card:hover {
   grid-column: 1 / -1;
 }
 
+.github-accounts {
+  display: grid;
+  gap: 8px;
+  margin: 0 0 12px;
+  padding: 0;
+  list-style: none;
+}
+
+.github-accounts li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+}
+
+.github-owner {
+  display: grid;
+  flex: 0 1 320px;
+  min-width: 0;
+}
+
+.github-accounts .secret-masked {
+  flex: 0 1 280px;
+  min-width: 0;
+}
+
 .connection-actions {
   display: flex;
   flex-wrap: wrap;
@@ -3398,7 +3424,7 @@ a.stat-card:hover {
   font-size: 14px;
 }
 
-/* Search and the type filters on one row. */
+/* The panel buttons and the type filters on one row. */
 .releases-page .releases-toolbar {
   flex-direction: row;
   flex-wrap: wrap;
@@ -6893,6 +6919,37 @@ body:has(.side-menu.collapsed) .robot {
   gap: 2px 12px;
 }
 
+/* The release notes' search: top right, beside the page's name. */
+.page-intro-end {
+  display: flex;
+  flex: 0 1 320px;
+  justify-content: flex-end;
+  margin-left: auto;
+}
+
+.releases-page .page-intro-end .search-input {
+  flex: 1 1 auto;
+  width: 100%;
+  max-width: none;
+  min-height: 32px;
+  border-radius: 999px;
+}
+
+@media (max-width: 640px) {
+  .page-intro-end {
+    flex-basis: 100%;
+  }
+}
+
+.email-preview-links {
+  margin-top: 16px;
+}
+
+.email-preview-links ul {
+  margin: 6px 0;
+  padding-left: 20px;
+}
+
 .page-intro h1 {
   margin: 0;
   font-size: 13px;
@@ -6948,6 +7005,11 @@ body:has(.side-menu.collapsed) .robot {
   align-items: center;
   justify-content: space-between;
   gap: 8px 24px;
+}
+
+/* Clear of the search box above the tiles. */
+.releases-page .page-intro-text {
+  margin-top: 16px;
 }
 
 .page-intro-text .page-lede {
@@ -7979,4 +8041,198 @@ body:has(.side-menu.collapsed) .robot {
   .side-menu:not(.collapsed) .side-menu-scroll nav li {
     min-height: 27px;
   }
+}
+
+/* Files changed for a Jira issue: the lines before beside the lines after. */
+.modal.code-changes {
+  width: min(1280px, 100%);
+}
+
+.code-changes .modal-head h3 .cell-sub {
+  display: block;
+  font-weight: 400;
+}
+
+.code-changes .modal-body p {
+  margin: 0;
+}
+
+.modal-foot.code-changes-foot {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.changed-file {
+  flex-shrink: 0;
+  border: 1px solid var(--border, #e5e7eb);
+  border-radius: 8px;
+}
+
+.changed-file > summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  cursor: pointer;
+}
+
+.changed-file > div {
+  padding: 0 12px 12px;
+}
+
+.changed-file-name {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+}
+
+.changed-file-name .cell-sub {
+  display: block;
+}
+
+.diff-status {
+  flex-shrink: 0;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #e8eefb;
+  color: #1d4ed8;
+  font-size: 12px;
+}
+
+.diff-status-added {
+  background: #e6f6ea;
+  color: #166534;
+}
+
+.diff-status-deleted {
+  background: #fdecec;
+  color: #991b1b;
+}
+
+.diff-counts {
+  white-space: nowrap;
+  font-size: 13px;
+}
+
+.diff-plus {
+  color: #166534;
+}
+
+.diff-minus {
+  color: #991b1b;
+}
+
+.diff-wrap {
+  margin-top: 6px;
+  max-height: 60vh;
+  overflow: auto;
+  border: 1px solid #d8dee4;
+  border-radius: 6px;
+  background: #fff;
+  color: #1f2937;
+}
+
+.diff-table {
+  width: 100%;
+  min-width: 720px;
+  table-layout: fixed;
+  border-collapse: collapse;
+  font-family: Consolas, Menlo, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.diff-col-number {
+  width: 52px;
+}
+
+.diff-table th {
+  position: sticky;
+  top: 0;
+  padding: 4px 8px;
+  background: #e8eefb;
+  text-align: left;
+}
+
+.diff-table tbody + tbody {
+  border-top: 8px solid #eef1f5;
+}
+
+.diff-table td {
+  padding: 0 8px;
+  vertical-align: top;
+}
+
+.diff-number {
+  color: #6b7280;
+  text-align: right;
+  user-select: none;
+}
+
+.diff-line {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.diff-old {
+  background: #fdecec;
+}
+
+.diff-new {
+  background: #e6f6ea;
+}
+
+.diff-none {
+  background: #f6f8fa;
+}
+
+.code-picker-kind {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 20px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.code-picker-kind legend {
+  margin-bottom: 6px;
+  font-weight: 600;
+}
+
+.code-picker-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.code-picker-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 7px 2px;
+  border-bottom: 1px solid var(--border, #e5e7eb);
+}
+
+.code-picker-list label {
+  display: flex;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.code-picker-key {
+  flex-shrink: 0;
+  font-weight: 600;
+}
+
+/* Three attach buttons: each on one line, the hint under them when there is no room. */
+.email-files .address-label {
+  flex-wrap: wrap;
+}
+
+.email-files .attach-button {
+  flex-shrink: 0;
+  white-space: nowrap;
 }

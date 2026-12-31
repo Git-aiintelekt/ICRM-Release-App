@@ -2,7 +2,8 @@ import { useState } from 'react';
 import { useProduct } from '../context/ProductContext';
 import { copyText } from '../lib/clipboard';
 import { CATEGORIES, CATEGORY_ORDER, JIRA_BROWSE_URL, formatReleaseDate, versionAnchor } from '../lib/releaseFormat';
-import { approveAllItems, approveItem, deleteItem } from '../services/adminReleaseEditService';
+import { approveAllItems, approveItem, archiveRelease, deleteItem } from '../services/adminReleaseEditService';
+import CodeChanges from './CodeChanges';
 import { CsvImportButton, DeleteReleaseButton, ItemEditor, ReleaseDetailsEditor, ScreenshotManager } from './ReleaseEditors';
 import ScreenshotMedia from './ScreenshotMedia';
 
@@ -107,7 +108,8 @@ export function MoreInJira({ item, link }) {
   );
 }
 
-function ReleaseItemRow({ item, canEdit, canApprove, onEdit, onDelete, onApprove, busy }) {
+function ReleaseItemRow({ item, releaseId, canEdit, canApprove, onEdit, onDelete, onApprove, busy }) {
+  const [files, setFiles] = useState(false); // the files changed for its Jira are open
   return (
     <li className="note-item">
       <span className={`note-label note-label-${item.category.toLowerCase()}`}>
@@ -154,6 +156,11 @@ function ReleaseItemRow({ item, canEdit, canApprove, onEdit, onDelete, onApprove
                   {item.approved ? 'Move to draft' : 'Approve'}
                 </button>
               )}
+              {item.jiraId && (
+                <button type="button" className="edit-chip" onClick={() => setFiles(true)} aria-label={`Files changed for ${item.jiraId}`}>
+                  Files changed
+                </button>
+              )}
               <button type="button" className="edit-chip" onClick={onEdit} disabled={busy} aria-label={`Edit ${item.title}`}>
                 Edit
               </button>
@@ -174,6 +181,7 @@ function ReleaseItemRow({ item, canEdit, canApprove, onEdit, onDelete, onApprove
         {item.description && <Description item={item} />}
         <MoreInJira item={item} link={canEdit} />
         <Screenshots images={item.images} className="screenshot-row" />
+        {files && <CodeChanges releaseId={releaseId} jiraId={item.jiraId} title={item.title} onClose={() => setFiles(false)} />}
       </div>
     </li>
   );
@@ -227,6 +235,7 @@ function CategorySection({ category, items, forceExpanded, canEdit, canApprove, 
             <ReleaseItemRow
               key={item.id}
               item={item}
+              releaseId={releaseId}
               canEdit={canEdit}
               canApprove={canApprove}
               busy={busy}
@@ -280,6 +289,30 @@ function ApproveAllButton({ release, onSaved, onError }) {
   );
 }
 
+// Takes the version off every screen; Settings → Archive versions brings it back.
+function ArchiveButton({ release, onArchived, onError }) {
+  const [busy, setBusy] = useState(false);
+  const archive = async () => {
+    if (!window.confirm(`Archive version ${release.version}? It leaves every page, the public page too. Its notes are kept: restore it on Settings → Archive versions.`)) {
+      return;
+    }
+    setBusy(true);
+    onError(null);
+    try {
+      await archiveRelease(release.id, true);
+      onArchived(release.id);
+    } catch (err) {
+      onError(err.message);
+      setBusy(false);
+    }
+  };
+  return (
+    <button type="button" className="button button-secondary" onClick={archive} disabled={busy} title="Hide this version everywhere and keep its notes">
+      {busy ? 'Archiving…' : 'Archive'}
+    </button>
+  );
+}
+
 function releaseWhen(release) {
   if (release.status === 'UPCOMING') {
     return release.plannedLabel ? `Planned for ${release.plannedLabel}` : 'Coming soon';
@@ -287,7 +320,7 @@ function releaseWhen(release) {
   return `Released on ${formatReleaseDate(release.releaseDate)}`;
 }
 
-function ReleaseEntry({ release, items, filtering, canEdit, canApprove = false, canDelete = false, onChange, onDeleted }) {
+function ReleaseEntry({ release, items, filtering, canEdit, canApprove = false, canDelete = false, canArchive = false, onChange, onDeleted }) {
   const anchor = versionAnchor(release.version);
   const upcoming = release.status === 'UPCOMING';
   const [editing, setEditing] = useState(false);
@@ -363,6 +396,7 @@ function ReleaseEntry({ release, items, filtering, canEdit, canApprove = false, 
             >
               {editing ? 'Done editing' : 'Edit release'}
             </button>
+            {canArchive && <ArchiveButton release={release} onArchived={onDeleted} onError={setApproveError} />}
           </span>
         )}
         </div>

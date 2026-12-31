@@ -63,7 +63,7 @@ def create_token(user_id: int) -> str:
     return _sign(payload, _session_key())
 
 
-def _cutoff(user_id: int) -> float:
+def token_cutoff(user_id: int) -> float:
     return UserTokenCutoff.objects.filter(pk=user_id).values_list("not_before", flat=True).first() or 0.0
 
 
@@ -81,7 +81,7 @@ def read_token(token: str) -> int | None:
     if user_id is None:
         return None
     jti = data.get("jti")
-    if (isinstance(jti, str) and _jti_revoked(jti)) or issued < _cutoff(user_id):
+    if (isinstance(jti, str) and _jti_revoked(jti)) or issued < token_cutoff(user_id):
         return None
     return user_id
 

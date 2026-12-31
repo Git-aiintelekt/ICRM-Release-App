@@ -20,4 +20,6 @@ def is_github(name: str) -> bool:
 
 
 def is_valid(name: str) -> bool:
+    if (name or "").rsplit("/", 1)[-1] in (".", ".."):  # would be another address of the API
+        return False
     return bool(GITHUB_REPO_RE.match(name or "") if is_github(name) else SLUG_RE.match(name or ""))

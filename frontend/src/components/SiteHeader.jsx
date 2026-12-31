@@ -12,8 +12,9 @@ const LOGO_URL = `${import.meta.env.BASE_URL}favicon.ico`;
 export const OPEN_ASSISTANT_EVENT = 'assistant:open';
 
 // Search the selected product's release notes from any page, and open the robot assistant. home: the page that shows
-// them (the public page's own address there).
-export function HeaderTools({ assistant, home = '/', placeholder = 'Search release notes or Jira ID…' }) {
+// them (the public page's own address there). search: off on the release notes themselves, which have their own search
+// at the top right.
+export function HeaderTools({ assistant, search: showSearch = true, home = '/', placeholder = 'Search release notes or Jira ID…' }) {
   const [text, setText] = useState('');
   const search = (event) => {
     event.preventDefault();
@@ -22,7 +23,7 @@ export function HeaderTools({ assistant, home = '/', placeholder = 'Search relea
   };
   return (
     <div className="header-tools">
-      <form className="header-search" role="search" onSubmit={search}>
+      {showSearch && <form className="header-search" role="search" onSubmit={search}>
         <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
           <circle cx="11" cy="11" r="7" />
           <path d="M20 20l-3.5-3.5" />
@@ -37,7 +38,7 @@ export function HeaderTools({ assistant, home = '/', placeholder = 'Search relea
           autoComplete="off"
           spellCheck={false}
         />
-      </form>
+      </form>}
       {assistant && (
         <button type="button" className="header-ai" onClick={() => window.dispatchEvent(new Event(OPEN_ASSISTANT_EVENT))}>
           <span aria-hidden="true">✦</span> Ask
@@ -58,7 +59,7 @@ function Brand() {
   );
 }
 
-// The public page: whose release notes these are, the latest version, the search and the robot. No sign-in, no menu.
+// The public page: whose release notes these are, the latest version and the robot (the search is on the page). No sign-in, no menu.
 function PublicHeader({ pathname }) {
   const info = usePublicInfo(publicKeyOf(pathname));
   return (
@@ -78,7 +79,7 @@ function PublicHeader({ pathname }) {
           </div>
         )}
         <div className="site-header-spacer" />
-        {info && <HeaderTools assistant={info.robot} home={pathname} placeholder="Search release notes…" />}
+        {info && <HeaderTools assistant={info.robot} search={false} />}
       </div>
     </header>
   );
@@ -106,7 +107,7 @@ function SiteHeader({ pathname, publicPage, belowMenu }) {
         <div className="site-header-spacer" />
         {/* The open page's own buttons (HeaderActions). */}
         {belowMenu && <div id="header-actions" ref={setHeaderActionsPlace} className="header-actions" />}
-        {user && !user.mustChangePassword && <HeaderTools assistant={!user.hiddenMenus?.includes('robot')} />}
+        {user && !user.mustChangePassword && <HeaderTools assistant={!user.hiddenMenus?.includes('robot')} search={pathname !== '/'} />}
 
         <div className="site-account">
           {/* Signed in: the account and Sign out are in the floating menu. */}

@@ -72,6 +72,16 @@ def get(name: str) -> str:
     return value.rstrip("/") if name == "JIRA_BASE_URL" else value
 
 
+# A GitHub token reads one owner's repositories, so each further owner has its own: saved as "@<owner>" in lower case (an
+# owner has at most 39 characters, the column takes 40). GITHUB_TOKEN is used for every other owner.
+def github_accounts() -> list[str]:
+    return sorted(name[1:] for name, value in stored().items() if name.startswith("@") and value)
+
+
+def github_token(owner: str | None = None) -> str:
+    return (stored().get(f"@{owner.lower()}") if owner else None) or get("GITHUB_TOKEN")
+
+
 def source(name: str) -> str | None:
     """Where the value in use comes from: "app", "env", or None when it isn't set anywhere."""
     if stored().get(name):

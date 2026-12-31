@@ -1,8 +1,9 @@
 """One release's notes as a Word document (.docx), written with the standard library: a .docx is a zip of XML files.
 
-The document has no links: Jira numbers are plain text, and web addresses inside titles, descriptions and notes are
+The document's only links are to the videos: Jira numbers are plain text, and web addresses inside titles, descriptions and notes are
 taken out (they point to internal systems the reader can't open). Code in a description is shown in a grey box.
-Screenshots are put in as pictures, except WebP images and videos, which Word can't be relied on to show.
+Screenshots are put in as pictures, except WebP images, which Word can't be relied on to show; a video is a
+link that opens it in the browser.
 """
 import io
 import re
@@ -110,10 +111,21 @@ class _Pictures:
 
     def __init__(self):
         self.files = []  # [(name in word/, bytes)]
+        self.links = []  # the videos' addresses
+
+    def _video(self, video: dict) -> str:
+        self.links.append(video["url"])
+        caption = " ".join(without_links(video.get("caption")).split())
+        label = _run(f"▶ Watch the video{f': {caption}' if caption else ''}", '<w:color w:val="2563EB"/><w:u w:val="single"/>')
+        return _paragraph("ChangeDetails", f'<w:hyperlink r:id="rIdLink{len(self.links)}">{label}</w:hyperlink>',
+                          _run(f"  (link works until {video['until']:%B} {video['until'].day}, {video['until'].year})"))
 
     def paragraphs(self, images: list[dict]) -> list[str]:
         out = []
         for image in images:
+            if image.get("url"):
+                out.append(self._video(image))
+                continue
             size = image_size(image["data"], image["contentType"]) if image["contentType"] in PICTURE_TYPES else None
             if size is None:
                 continue
@@ -147,7 +159,7 @@ def _bullets(title: str, lines: list[str]) -> list[str]:
 def build(*, title: str, when: str, summary: str | None, highlights: list[str], sections: list[tuple[str, list[dict]]],
           known_issues: list[str], upgrade_notes: list[str], images: list[dict] = ()) -> bytes:
     """sections: [(heading, changes)], each change with title, description, jiraId and pictures. images: the release's own
-    screenshots. Every picture is {data, contentType, caption}."""
+    screenshots. Every picture is {data, contentType, caption}, every video {url, until, caption}."""
     pictures = _Pictures()
     body = [_paragraph("Title", _run(title)), _paragraph("Subtitle", _run(when))]
     if without_links(summary):
@@ -155,7 +167,7 @@ def build(*, title: str, when: str, summary: str | None, highlights: list[str], 
     body += _bullets("Highlights", highlights)
     gallery = pictures.paragraphs(images)
     if gallery:
-        body += [_paragraph("Heading1", _run("Screenshots")), *gallery]
+        body += [_paragraph("Heading1", _run("Screenshots" if pictures.files else "Videos")), *gallery]
     for heading, items in sections:
         body.append(_paragraph("Heading1", _run(heading)))
         for item in items:
@@ -167,7 +179,13 @@ def build(*, title: str, when: str, summary: str | None, highlights: list[str], 
             body += pictures.paragraphs(item.get("pictures") or [])
     body += _bullets("Known issues", known_issues)
     body += _bullets("Upgrade notes", upgrade_notes)
-    document = (f'{_XML_HEAD}<w:document xmlns:w="{W}" xmlns:r="{_REL}" xmlns:wp="{WP}"><w:body>{"".join(body)}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/>'
+    return package(title, "".join(body), files=pictures.files, links=pictures.links)
+
+
+def package(title: str, body: str, *, files=(), links=(), landscape: bool = False) -> bytes:
+    """The .docx file of these paragraphs and tables. files: [(name, data)] and links: [url], used as rIdImage1, rIdLink1..."""
+    size = 'w:w="16838" w:h="11906" w:orient="landscape"' if landscape else 'w:w="11906" w:h="16838"'
+    document = (f'{_XML_HEAD}<w:document xmlns:w="{W}" xmlns:r="{_REL}" xmlns:wp="{WP}"><w:body>{body}<w:sectPr><w:pgSz {size}/>'
                 '<w:pgMar w:top="1134" w:right="1134" w:bottom="1134" w:left="1134" w:header="567" w:footer="567" w:gutter="0"/>'
                 "</w:sectPr></w:body></w:document>")
     out = io.BytesIO()
@@ -178,10 +196,12 @@ def build(*, title: str, when: str, summary: str | None, highlights: list[str], 
         docx.writestr("word/document.xml", document)
         docx.writestr("word/styles.xml", _STYLES)
         docx.writestr("word/numbering.xml", _NUMBERING)
-        links = "".join(f'<Relationship Id="rIdImage{n}" Type="{_REL}/image" Target="{name}"/>'
-                        for n, (name, _) in enumerate(pictures.files, 1))
-        docx.writestr("word/_rels/document.xml.rels", _DOCUMENT_RELS.replace("</Relationships>", links + "</Relationships>"))
-        for name, data in pictures.files:
+        rels = "".join(f'<Relationship Id="rIdImage{n}" Type="{_REL}/image" Target="{name}"/>'
+                        for n, (name, _) in enumerate(files, 1))
+        rels += "".join(f'<Relationship Id="rIdLink{n}" Type="{_REL}/hyperlink" Target="{escape(url, {chr(34): "&quot;"})}" TargetMode="External"/>'
+                         for n, url in enumerate(links, 1))
+        docx.writestr("word/_rels/document.xml.rels", _DOCUMENT_RELS.replace("</Relationships>", rels + "</Relationships>"))
+        for name, data in files:
             docx.writestr(f"word/{name}", data, zipfile.ZIP_STORED)  # compressed already
     return out.getvalue()
 

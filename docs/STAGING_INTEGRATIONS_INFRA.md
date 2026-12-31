@@ -62,8 +62,9 @@ Record **which account owns each token and when it expires** in the team's passw
    | Bitbucket workspace | `abycjohn` |
    | Bitbucket account email | The Bitbucket service account's email (with an API token) |
    | Bitbucket API token **or** Bitbucket access token | Either one |
-   | GitHub token | If GitHub repositories are used |
    | Anthropic API key (AI) | Optional |
+
+   For GitHub repositories: under **GitHub accounts** below the form, a repository's address and its token → **Connect**.
 
 3. Click **Save connection settings**, then **Refresh and test connections**. Jira and Bitbucket (and GitHub, if set)
    must show **Connected**. An error names the cause (wrong token, no access to a project or repository).

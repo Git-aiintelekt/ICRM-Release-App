@@ -51,8 +51,37 @@ class NotFoundUpstream(IntegrationError):
     status = 404
 
 
+class _SafeRedirects(urllib.request.HTTPRedirectHandler):
+    """urllib sends the Authorization header along to wherever it is redirected: never to another host, nor over http."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new is None:
+            return None
+        old_url, new_url = urllib.parse.urlsplit(req.full_url), urllib.parse.urlsplit(new.full_url)
+        if old_url.scheme == "https" and new_url.scheme != "https":
+            raise urllib.error.URLError("redirected to an address that is not https")
+        if (old_url.scheme, old_url.netloc.lower()) != (new_url.scheme, new_url.netloc.lower()):
+            new.remove_header("Authorization")
+        return new
+
+
+urllib.request.install_opener(urllib.request.build_opener(_SafeRedirects))
+
+
 def basic_auth(user: str, secret: str) -> str:
     return "Basic " + base64.b64encode(f"{user}:{secret}".encode()).decode()
+
+
+def once_more(call):
+    """call(), and once again if the service couldn't be reached: of many reads at the same time one can stall, and that
+    shouldn't fail them all. An answer from the service, also a refusal, is not asked for again."""
+    try:
+        return call()
+    except IntegrationError as exc:
+        if exc.upstream_status is not None or not isinstance(exc.__context__, OSError):
+            raise
+        return call()
 
 
 def _error_text(body: bytes) -> str:
@@ -73,13 +102,15 @@ def _error_text(body: bytes) -> str:
     return "; ".join(str(p) for p in parts)[:400]
 
 
-def request_json(service: str, method: str, url: str, *, auth: str, params=None, body=None, opener=None):
-    """Call `url` and return the decoded JSON. `opener` is urllib.request.urlopen (replaced in tests)."""
+def request_json(service: str, method: str, url: str, *, auth: str, params=None, body=None, opener=None,
+                 text_limit: int | None = None):
+    """Call `url` and return the decoded JSON. `opener` is urllib.request.urlopen (replaced in tests).
+    text_limit: the answer is plain text (a diff), read up to that many bytes: returns (text, cut short)."""
     opener = opener or urllib.request.urlopen
     if params:
         url = f"{url}?{urllib.parse.urlencode(params, doseq=True)}"
     data = json.dumps(body).encode() if body is not None else None
-    headers = {"Accept": "application/json", "Authorization": auth}
+    headers = {"Accept": "text/plain" if text_limit else "application/json", "Authorization": auth}
     if data is not None:
         headers["Content-Type"] = "application/json"
 
@@ -88,8 +119,10 @@ def request_json(service: str, method: str, url: str, *, auth: str, params=None,
         started = time.monotonic()
         try:
             with opener(req, timeout=settings.INTEGRATION_TIMEOUT_SECONDS) as response:
-                raw = response.read()
+                raw = response.read(text_limit + 1) if text_limit else response.read()
             log.info("%s %s %s -> ok in %.0f ms", service, method, url.split("?")[0], (time.monotonic() - started) * 1000)
+            if text_limit:
+                return raw[:text_limit].decode("utf-8", errors="replace"), len(raw) > text_limit
             return json.loads(raw) if raw else None
         except urllib.error.HTTPError as exc:
             status = exc.code

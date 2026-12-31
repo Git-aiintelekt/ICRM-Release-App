@@ -11,7 +11,7 @@ export const PAGE_AREAS = [
 export const TAB_AREAS = [
   { id: 'users', label: 'Users & access', note: 'Users and Jira viewers only, never admins' },
   { id: 'products', label: 'Products', note: 'Products, clients, public links, Jira rules' },
-  { id: 'integrations', label: 'Integrations', note: 'Branches, repositories, Jira projects; not the keys' },
+  { id: 'integrations', label: 'Integrations', note: 'Branches, repositories, Jira projects; not the keys. Also Archive versions' },
   { id: 'menu', label: 'Menu', note: 'Turns pages on or off for everyone' },
   { id: 'logos', label: 'Email logos' },
   { id: 'server', label: 'Server settings', note: 'Read only' },

@@ -23,7 +23,7 @@ product can have repositories on both.
 
 ## 2. Enter it in the app
 
-**Settings → Integrations → connection form → GitHub token** → paste → **Save connection settings** →
+**Settings → Integrations → GitHub accounts** → the repository's address and the token → **Connect** →
 **Refresh and test connections**. GitHub must show **Connected** (with the account name).
 
 ## 3. Add the repository to the product or client

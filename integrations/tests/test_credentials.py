@@ -93,6 +93,13 @@ class CredentialsApiTests(IntegrationTestCase):
         self.assertEqual(self.audit.call_args.kwargs["details"], "changed JIRA_API_TOKEN")
         self.assertNotIn("new-token", str(self.audit.call_args))
 
+    def test_another_jira_site_needs_the_token_again(self):
+        self.saved_credentials.update(JIRA_BASE_URL="https://saved.atlassian.net", JIRA_API_TOKEN="saved-token")
+        self.assertEqual(self.put({"jiraBaseUrl": "https://elsewhere.test"}).status_code, 400)
+        self.save.assert_not_called()
+        self.assertEqual(self.put({"jiraBaseUrl": "https://saved.atlassian.net/"}).status_code, 200)
+        self.assertEqual(self.put({"jiraBaseUrl": "https://elsewhere.test", "jiraApiToken": "its-token"}).status_code, 200)
+
     def test_invalid_values_are_refused(self):
         response = self.put({"jiraBaseUrl": "http://plain-http.test", "jiraEmail": "nope",
                              "bitbucketWorkspace": "a b", "jiraApiToken": "has space"})
@@ -121,3 +128,12 @@ class RevealCredentialTests(IntegrationTestCase):
         admin.check_password = lambda password: True
         self.assertEqual(self.reveal({"name": "JIRA_EMAIL", "password": "x"}, admin).status_code, 400)
         self.assertEqual(self.reveal({"name": "GITHUB_TOKEN", "password": "x"}, VIEWER).status_code, 403)
+
+    def test_a_github_accounts_token(self):
+        admin = FakeUser(admin=True)
+        admin.check_password = lambda password: password == "right"
+        self.saved_credentials["@acme"] = "gh-acme-token-1234567890"
+        self.assertEqual(self.reveal({"name": "@acme", "password": "wrong"}, admin).status_code, 403)
+        self.assertEqual(self.reveal({"name": "@acme", "password": "right"}, admin).data, {"value": "gh-acme-token-1234567890"})
+        for name in ("@nobody", "SECRET_KEY", "JIRA_EMAIL"):
+            self.assertEqual(self.reveal({"name": name, "password": "right"}, admin).status_code, 400)

@@ -7,7 +7,9 @@ import hmac
 import secrets
 
 from django.conf import settings
-from django.core.cache import cache
+from django.core.cache import caches
+
+cache = caches["security"]
 
 TTL_SECONDS = 600  # a code works for 10 minutes, once
 MAX_TRIES = 5  # wrong codes before a new one is needed

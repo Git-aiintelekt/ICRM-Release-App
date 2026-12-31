@@ -1,7 +1,8 @@
 """Screenshot files for release notes, stored on disk under <UPLOAD_DIR>/release-images/ (settings.IMAGE_DIR).
 
-Files get random names; only PNG, JPEG, GIF and WebP images (up to 5 MB) and MP4 and WebM videos (up to 25 MB,
-uploaded directly, not from a Word document) are kept, checked from the bytes, not the name.
+Files get random names; only PNG, JPEG, GIF and WebP images (up to 10 MB) and MP4 and WebM videos (up to 25 MB,
+uploaded directly, not from a Word document) are kept. The whole file is checked, not only its name or first bytes, and
+one with script in it is refused (file_check.py).
 """
 import base64
 import re
@@ -9,7 +10,10 @@ import uuid
 from pathlib import Path
 
 from django.conf import settings
-MAX_IMAGE_BYTES = 5 * 1024 * 1024
+
+from . import file_check
+
+MAX_IMAGE_BYTES = 10 * 1024 * 1024
 MAX_VIDEO_BYTES = 25 * 1024 * 1024
 MAX_UPLOAD_BYTES = max(MAX_IMAGE_BYTES, MAX_VIDEO_BYTES)
 
@@ -47,10 +51,18 @@ def is_video(content_type: str | None) -> bool:
     return (content_type or "").startswith("video/")
 
 
+def _clean(data: bytes, content_type: str) -> bytes:
+    try:
+        return file_check.clean_media(data, content_type)
+    except file_check.FileCheckError as exc:
+        raise ImageError(str(exc)) from exc
+
+
 def to_data_url(data: bytes) -> str:
     content_type = sniff(data)
     if content_type is None or is_video(content_type):
         raise ImageError("Unsupported image format.")
+    data = _clean(data, content_type)
     return f"data:{content_type};base64,{base64.b64encode(data).decode()}"
 
 
@@ -68,8 +80,9 @@ def save_data_url(data_url: str) -> tuple[str, str]:
     return save_bytes(data)
 
 
-def save_bytes(data: bytes) -> tuple[str, str]:
-    """Validate raw image or video bytes (a direct upload) and store them. Returns (file_name, content_type)."""
+def save_bytes(data: bytes, folder: Path | None = None) -> tuple[str, str]:
+    """Validate raw image or video bytes (a direct upload) and store them, in IMAGE_DIR unless a folder is given.
+    Returns (file_name, content_type)."""
     content_type = sniff(data)
     if content_type is None:
         raise ImageError("Screenshots must be PNG, JPEG, GIF or WebP images, or MP4 or WebM videos.")
@@ -77,18 +90,19 @@ def save_bytes(data: bytes) -> tuple[str, str]:
         if len(data) > MAX_VIDEO_BYTES:
             raise ImageError("The video is larger than 25 MB.")
     elif len(data) > MAX_IMAGE_BYTES:
-        raise ImageError("The screenshot is larger than 5 MB.")
-    image_dir = Path(settings.IMAGE_DIR)
+        raise ImageError("The picture is larger than 10 MB.")
+    data = _clean(data, content_type)
+    image_dir = Path(folder or settings.IMAGE_DIR)
     image_dir.mkdir(parents=True, exist_ok=True)
     file_name = f"{uuid.uuid4().hex}.{_EXTENSIONS[content_type]}"
     (image_dir / file_name).write_bytes(data)
     return file_name, content_type
 
 
-def path_for(file_name: str) -> Path | None:
+def path_for(file_name: str, folder: Path | None = None) -> Path | None:
     if not _SAFE_NAME_RE.match(file_name):
         return None
-    path = Path(settings.IMAGE_DIR) / file_name
+    path = Path(folder or settings.IMAGE_DIR) / file_name
     return path if path.is_file() else None
 
 

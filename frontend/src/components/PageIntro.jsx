@@ -2,8 +2,9 @@ import { usePanel } from '../lib/usePanel';
 
 // The top of a page: its name on a thin line; a click opens what is about the page (its description, `stats` tiles and
 // children such as search and filters) and closes it again. Closed at first, so the page's content starts at the top.
-// Pass `panel` ([open, toggle] of usePanel) when the page itself needs to know. `aside` stays in view on the line.
-export function PageIntro({ title, panel, aside, children }) {
+// Pass `panel` ([open, toggle] of usePanel) when the page itself needs to know. `aside` stays in view on the line,
+// and `end` at its right end.
+export function PageIntro({ title, panel, aside, end, children }) {
   const own = usePanel(`page-intro-${title}-open`);
   const [open, toggle] = panel ?? own;
   return (
@@ -18,6 +19,7 @@ export function PageIntro({ title, panel, aside, children }) {
           </button>
         </h1>
         {aside}
+        {end && <div className="page-intro-end">{end}</div>}
       </div>
       {open && children}
     </section>

@@ -10,6 +10,11 @@ export function deleteRelease(releaseId) {
   return apiFetch(`/api/admin/releases/${releaseId}`, { method: 'DELETE' });
 }
 
+// The product's versions with { archived }, for Settings → Archive versions; archiving answers the same list.
+export const getVersions = () => apiFetch('/api/admin/release-versions');
+export const archiveRelease = (releaseId, archived) =>
+  apiFetch(`/api/admin/releases/${releaseId}/archive`, { method: 'POST', json: { archived } });
+
 export function addItem(releaseId, item) {
   return apiFetch(`/api/admin/releases/${releaseId}/items`, { method: 'POST', json: item });
 }
@@ -60,10 +65,23 @@ export function deleteImage(imageId) {
 }
 
 // One release's approved changes as a Word document, emailed as an attachment. Resolves to { delivery, recipients, attachment }.
-// files: extra File objects to attach (sent as multipart then). Resolves to { delivery, recipients, attachment, files }.
-export function emailReleaseNotes(releaseId, { to, cc, message, logo = null, align = 'left', notes = false, files = [] }) {
+// files: extra File objects to attach (sent as multipart then); media: tokens of addEmailFile, attached or sent as links.
+// Resolves to { delivery, recipients, attachment, files, links }.
+export const emailReleaseNotes = (releaseId, details) => postEmail(`/api/admin/releases/${releaseId}/email`, details);
+
+// The email as it would be sent, what it attaches and links to, and its document's text; nothing is sent.
+export const previewReleaseEmail = (releaseId, details) => postEmail(`/api/admin/releases/${releaseId}/email/preview`, details);
+
+// Uploads one picture or video for an email. Resolves to { token, name, size, contentType }.
+export function addEmailFile(file) {
+  const body = new FormData();
+  body.append('file', file);
+  return apiFetch('/api/admin/email-files', { method: 'POST', body });
+}
+
+function postEmail(url, { to, cc, message, logo = null, align = 'left', notes = false, files = [], media = [], code = [], diff = false }) {
   if (!files.length) {
-    return apiFetch(`/api/admin/releases/${releaseId}/email`, { method: 'POST', json: { to, cc, message, logo, align, notes } });
+    return apiFetch(url, { method: 'POST', json: { to, cc, message, logo, align, notes, media, code, diff } });
   }
   const body = new FormData();
   to.forEach((a) => body.append('to', a));
@@ -72,18 +90,30 @@ export function emailReleaseNotes(releaseId, { to, cc, message, logo = null, ali
   if (logo) body.append('logo', logo);
   body.append('align', align);
   body.append('notes', notes);
+  code.forEach((key) => body.append('code', key));
+  body.append('diff', diff);
   files.forEach((f) => body.append('files', f));
-  return apiFetch(`/api/admin/releases/${releaseId}/email`, { method: 'POST', body });
+  media.forEach((token) => body.append('media', token));
+  return apiFetch(url, { method: 'POST', body });
 }
 
-// The email as it would be sent and its document's text; nothing is sent.
-export const previewReleaseEmail = (releaseId, { to, cc, message, logo, align, notes }) =>
-  apiFetch(`/api/admin/releases/${releaseId}/email/preview`, { method: 'POST', json: { to, cc, message, logo, align, notes } });
-
 // The same Word document, downloaded (fetched with the sign-in token, so a plain link wouldn't work).
-export async function downloadReleaseNotes(releaseId) {
+export const downloadReleaseNotes = (releaseId) => downloadWord(`/api/admin/releases/${releaseId}/notes-file`);
+
+// The files changed for a Jira issue of the release, with the lines before and after, read live from its commits.
+// Resolves to { key, commits, cut, onlyMerges, files }.
+export const getCodeChanges = (releaseId, key) =>
+  apiFetch(`/api/admin/releases/${releaseId}/code-changes?key=${encodeURIComponent(key)}`);
+
+// The same as a Word document. lines: with the lines before and after, else the list of files.
+export const downloadCodeChanges = (releaseId, keys, lines) =>
+  downloadWord(
+    `/api/admin/releases/${releaseId}/code-changes/file?${new URLSearchParams([...keys.map((k) => ['key', k]), ['lines', lines ? '1' : '0']])}`
+  );
+
+async function downloadWord(address) {
   const token = getToken();
-  const response = await fetch(`/api/admin/releases/${releaseId}/notes-file`, {
+  const response = await fetch(address, {
     headers: token ? { Authorization: `Bearer ${token}` } : {},
   });
   if (!response.ok) {

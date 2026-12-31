@@ -145,6 +145,7 @@ class Command(BaseCommand):
         self.stdout.write(self.style.MIGRATE_HEADING("GitHub (checked separately)"))
         self.setting("GITHUB_API_URL")
         self.setting("GITHUB_TOKEN")
+        self.stdout.write(f"  GitHub accounts with their own token: {', '.join(credentials.github_accounts()) or '-'}")
         if not github_client.is_configured():
             return self.result(False, "Not configured. Missing: " + ", ".join(github_client.missing_settings()))
         client = GitHubClient()

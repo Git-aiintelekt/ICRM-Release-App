@@ -38,10 +38,10 @@ SECRETS = ("jira-secret-token-123", "bb-secret-token-456")
 
 class _Response:
     def __init__(self, payload):
-        self._raw = json.dumps(payload).encode()
+        self._raw = payload if isinstance(payload, bytes) else json.dumps(payload).encode()  # bytes: a plain-text answer
 
-    def read(self):
-        return self._raw
+    def read(self, size=-1):
+        return self._raw if size < 0 else self._raw[:size]
 
     def __enter__(self):
         return self
